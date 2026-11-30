@@ -42,13 +42,17 @@ KNOWN_FIELDS = {
     'Description', 'Outcome', 'Scope (in)', 'Scope (out)',
     'Depends on', 'Governed by', 'Spec dir', 'Notes',
 }
+# Known remaining quadratic case: a colon plus a long marker run in the label
+# (~0.07 s at n=4000); accepted because the roadmap is trusted input.
 STRUCTURED_FIELD = re.compile(
-    r'^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+|(?=[*_`~]))'
+    r'^(?=[^:\n]*:)'  # no colon on the line: fail at once, without backtracking
+    r'[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+|(?=[*_`~]))'
     r'[*_`~]*[ \t]*(?P<label>[^:\n]+?)'
     r'[ \t]*[*_`~]*[ \t]*:[ \t]*[*_`~]*[ \t]*(?P<value>.*)$'
 )
 PLAIN_STRUCTURED_FIELD = re.compile(
-    r'^[ \t]*(?P<label>[^:\n]+?):[ \t]*(?P<value>.*)$'
+    r'^(?=[^:\n]*:)'  # no colon on the line: fail at once (leading blanks overlap the label)
+    r'[ \t]*(?P<label>[^:\n]+?):[ \t]*(?P<value>.*)$'
 )
 ROADMAP_REFERENCE = re.compile(r'(?<![A-Za-z0-9])[0-9]{3}(?![A-Za-z0-9])')
 REFERENCE_DEFINITION = re.compile(
@@ -453,7 +457,11 @@ def parse_roadmap(text, entries, *, statuses=STATUSES):
             candidate_label, candidate_value = candidate.group('label', 'value')
         else:
             candidate_label, candidate_value = None, ''
-        if (candidate_label is not None and DEPENDENCY_LABEL.search(normalized_label(candidate_label))
+        # Only the text after the label's last sentence end counts: a wrapped prose line such
+        # as "prerequisite. With the filter `is:issue`" is text, "We wait. Blocked by: 002" is not.
+        if (candidate_label is not None
+                and DEPENDENCY_LABEL.search(
+                    re.split(r'[.!?][ \t]+', normalized_label(candidate_label))[-1])
                 and not (field and field.group(1) == 'Depends on')):
             reference = ROADMAP_REFERENCE.search(candidate_value)
             detail = f' (roadmap ID {reference.group()})' if reference else ''

@@ -4489,8 +4489,9 @@ class FirstSyncActionTest(unittest.TestCase):
         text = output(env)
         self.assertNotIn("Dry run:", text)
         self.assertNotIn("Command:", text)
-        self.assertNotIn("`", text)
         lines = text.split("\n")
+        self.assertNotIn("`", "\n".join(  # the no-input fence lines (FR-011) are the only ones
+            line for line in lines if line not in ("```text", "```")))
         sentence = ("Will start the sync-roadmap-issues.yml workflow on GitHub with apply=true "
                     "and follow the run.")
         self.assertEqual(sentence, lines[lines.index(sentence)])
@@ -5538,7 +5539,7 @@ class LayoutTest(unittest.TestCase):
         lines = self.lines(env)
         self.assertEqual(["Done: pull_request: ok.", "",
                           "Next step (not done yet): first_sync"], lines[:3])
-        self.assertEqual("Step first_sync: Run the sync", lines[3])
+        self.assertEqual(["```text", "Step first_sync: Run the sync"], lines[3:5])  # FR-011
 
     def test_a_preview_with_no_step_done_before_it_starts_at_the_next_step_line(self):
         code, env = self.confirmed([report(OFFER)], args={"confirm": None})
@@ -5916,6 +5917,218 @@ class PerformResultTest(unittest.TestCase):
 
                 self.assertEqual(expected, result)
                 self.assertEqual("", output(env))
+
+
+class ReportExitTest(unittest.TestCase):
+    """`--report-exit` (FR-013, contracts/start-cli-changes.md): `exit <n>` last on stdout and
+    process exit 0, whatever the code `start` would have exited with."""
+
+    def cli(self, argv, reports=None, stub=None, **kwargs):
+        stub = stub or StubAction()
+        env = make_env(reports=reports or [report(OFFER, LATER)],
+                       actions={"pull_request": stub, "first_sync": StubAction()}, **kwargs)
+        return bootstrap_start.run_cli(env, argv), env
+
+    def lines(self, env):
+        return output(env).splitlines()
+
+    def test_the_option_parses_and_is_off_by_default(self):
+        self.assertTrue(bootstrap_start.parse_arguments(["--report-exit"]).report_exit)
+        self.assertFalse(bootstrap_start.parse_arguments([]).report_exit)
+
+    def test_each_code_is_the_last_stdout_line_and_the_process_exits_0(self):
+        blocked = step("pull_request", "todo", False, action={
+            "text": "Check out the branch.", "command": None, "doc": "docs/x"})
+        cases = (
+            (0, ["--no-input"], [ALL_DONE], {}),
+            (1, ["--no-input"], [report(blocked)], {}),
+            (2, ["--no-input", "--confirm", "nonsense"], [report(OFFER)], {}),
+            (3, ["--no-input"], [report(OFFER)], {}),
+            (4, ["--no-input", "--confirm", f"pull_request@{'0' * 12}"], [report(OFFER)], {}),
+        )
+        for code, argv, reports, kwargs in cases:
+            with self.subTest(code=code):
+                result, env = self.cli([*argv, "--report-exit"], reports, **kwargs)
+                self.assertEqual(0, result)
+                self.assertEqual(f"exit {code}", self.lines(env)[-1])
+                self.assertEqual(1, output(env).count(f"exit {code}"))
+
+    def test_an_interrupt_prints_exit_130_after_the_interrupted_line(self):
+        def interrupted():
+            raise KeyboardInterrupt
+
+        env = make_env(reports=[ALL_DONE], actions={})
+        env.report = interrupted
+
+        code = bootstrap_start.run_cli(env, ["--no-input", "--report-exit"])
+
+        self.assertEqual(0, code)
+        self.assertEqual("exit 130", self.lines(env)[-1])
+        self.assertIn("Interrupted.", problems(env))
+
+    def test_a_parser_usage_error_prints_the_message_and_exits_2_without_an_exit_line(self):
+        for argv, closing in ((["--report-exit", "--nope"], False),
+                              (["--report-exit", "--guided", "--nope"], True)):
+            with self.subTest(argv=argv):
+                code, env = self.cli(argv)
+                self.assertEqual(2, code)
+                self.assertIn("bootstrap start failed: ", problems(env))
+                self.assertNotIn("exit ", output(env))
+                self.assertEqual(closing, GUIDED_FAILED in output(env))
+
+    def test_guided_without_confirm_prints_the_message_the_closing_line_then_exit_2(self):
+        code, env = self.cli(["--guided", "--no-input", "--report-exit"])
+
+        self.assertEqual(0, code)
+        self.assertIn("--guided only works with --confirm", problems(env))
+        self.assertEqual([GUIDED_FAILED, "exit 2"], self.lines(env))
+
+    def test_a_guided_run_prints_exit_after_the_closing_line(self):
+        digest = digest_of(make_env(actions={"pull_request": StubAction()}), OFFER)
+
+        code, env = self.cli(
+            ["--guided", "--no-input", "--report-exit", "--confirm", f"pull_request@{digest}"],
+            [report(OFFER, LATER), report(done("pull_request"), LATER)])
+
+        self.assertEqual(0, code)
+        self.assertEqual([GUIDED_DONE, "exit 0"], self.lines(env)[-2:])
+
+    def test_an_exception_main_catches_prints_its_message_then_exit_2(self):
+        for guided in (False, True):
+            with self.subTest(guided=guided), tempfile.TemporaryDirectory() as directory:
+                out, err = io.StringIO(), io.StringIO()
+                argv = ["--no-input", "--report-exit",
+                        *(["--guided", "--confirm", "pull_request@" + "0" * 12] if guided else [])]
+                with mock.patch.object(bootstrap_steps, "build_report",
+                                       side_effect=RuntimeError("kaput")), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = bootstrap_start.main(argv, root=directory, run=FakeRun(),
+                                                is_tty=False)
+                self.assertEqual(0, code)
+                self.assertIn("bootstrap start failed: kaput", err.getvalue())
+                expected = [GUIDED_FAILED, "exit 2"] if guided else ["exit 2"]
+                self.assertEqual(expected, out.getvalue().splitlines()[-len(expected):])
+
+    def test_an_interrupt_outside_run_cli_prints_the_interrupted_line_then_exit_130(self):
+        def interrupted(env, argv):
+            env.args = bootstrap_start.parse_arguments(argv)
+            raise KeyboardInterrupt
+
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(bootstrap_start, "run_cli", interrupted), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = bootstrap_start.main(["--report-exit"], root=directory, run=FakeRun(),
+                                        is_tty=False)
+
+        self.assertEqual(0, code)
+        self.assertEqual(["exit 130"], out.getvalue().splitlines())
+        self.assertEqual("Interrupted.\n", err.getvalue())
+
+    def test_without_the_option_nothing_changes(self):
+        code, env = self.cli(["--no-input"])
+
+        self.assertEqual(3, code)
+        self.assertNotIn("exit ", output(env))
+
+    def test_the_confirming_command_carries_the_option_only_when_the_preview_had_it(self):
+        _, with_option = self.cli(["--no-input", "--report-exit"])
+        _, without = self.cli(["--no-input"])
+
+        digest = re.search(r"confirm: pull_request@([0-9a-f]{12})", output(without)).group(1)
+        self.assertEqual(
+            f"python3 scripts/bootstrap.py start --no-input --report-exit "
+            f"--confirm pull_request@{digest}",
+            self.lines(with_option)[self.lines(with_option).index("To do it, run:") + 1])
+        self.assertEqual(
+            f"python3 scripts/bootstrap.py start --no-input --confirm pull_request@{digest}",
+            self.lines(without)[self.lines(without).index("To do it, run:") + 1])
+        self.assertEqual(
+            re.search(r"confirm: \S+", output(with_option)).group(0),
+            re.search(r"confirm: \S+", output(without)).group(0))  # the digest is unchanged
+
+
+class FencedPreviewTest(unittest.TestCase):
+    """FR-011: under `--no-input` each preview is fenced, the digest covers the unfenced block."""
+
+    def run_preview(self, lines=("Will do the thing.",), step_dict=OFFER, **overrides):
+        stub = StubAction(lines=lines)
+        env = make_env(reports=[report(step_dict)], actions={step_dict["id"]: stub})
+        values = {"no_input": True}
+        values.update(overrides)
+        code = bootstrap_start.run_start(env, arguments(**values))
+        return code, env, output(env).split("\n")
+
+    def fenced(self, lines):
+        """The text lines of each fenced block, with its opening and closing fence lines."""
+        found, index = [], 0
+        while index < len(lines):
+            if re.fullmatch(r"`{3,}text", lines[index]):
+                fence = lines[index][:-4]
+                end = lines.index(fence, index + 1)
+                found.append((lines[index], lines[index + 1:end], lines[end]))
+                index = end
+            index += 1
+        return found
+
+    def test_the_preview_is_between_a_text_fence_and_a_closing_fence(self):
+        code, env, lines = self.run_preview()
+
+        self.assertEqual(3, code)
+        (opening, block, closing), = self.fenced(lines)
+        self.assertEqual(("```text", "```"), (opening, closing))
+        self.assertEqual(["Step pull_request: Title", "Action: Push and open it.",
+                          "Will do the thing."], block)
+        self.assertEqual("To do it, run:", lines[lines.index(closing, lines.index(opening)) + 1])
+
+    def test_the_fence_is_one_backtick_longer_than_the_longest_run_in_the_block(self):
+        for text, fence in (("a ``` b", "````"), ("x ```` y and `` z", "`````"),
+                            ("one ` and `` only", "```")):
+            with self.subTest(fence=fence):
+                _, _, lines = self.run_preview(lines=(text,))
+                (opening, block, closing), = self.fenced(lines)
+                self.assertEqual(fence + "text", opening)
+                self.assertEqual(fence, closing)
+                self.assertIn(text, block)
+
+    def test_each_candidate_block_has_its_own_fences(self):
+        issue = step("bootstrap_issue", details={"candidates": CANDIDATES})
+        stub = StubAction(lines=("with ``` inside",))
+        env = make_env(reports=[report(issue)], actions={ISSUE_STEP: stub})
+
+        code = bootstrap_start.run_start(env, arguments(no_input=True))
+
+        lines = output(env).split("\n")
+        blocks = self.fenced(lines)
+        self.assertEqual(3, code)
+        self.assertEqual(len(CANDIDATES), len(blocks))
+        for (opening, block, closing), candidate in zip(blocks, CANDIDATES):
+            self.assertEqual(("````text", "````"), (opening, closing))
+            self.assertEqual("Step bootstrap_issue: Title", block[0])
+            self.assertTrue(block[1].startswith(f"Bootstrap issue #{candidate['number']}:"))
+        self.assertEqual(len(CANDIDATES), lines.count("To do it, run:"))
+        self.assertEqual(len(CANDIDATES), lines.count("````"))
+
+    def test_the_digest_is_the_same_with_and_without_no_input(self):
+        _, _, fenced_lines = self.run_preview(lines=("a ``` b",))
+        terminal = make_env(reports=[report(OFFER)], is_tty=True, prompt=prompter("n"),
+                            actions={"pull_request": StubAction(lines=("a ``` b",))})
+        bootstrap_start.run_start(terminal, arguments(no_input=False))
+
+        confirm = [line for line in fenced_lines if line.startswith("confirm: ")]
+        self.assertEqual(confirm, [line for line in output(terminal).split("\n")
+                                   if line.startswith("confirm: ")])
+        unfenced = digest_of(make_env(actions={"pull_request": StubAction(lines=("a ``` b",))}),
+                             OFFER)
+        self.assertEqual([f"confirm: pull_request@{unfenced}"], confirm)
+
+    def test_a_terminal_run_without_no_input_is_not_fenced(self):
+        terminal = make_env(reports=[report(OFFER)], is_tty=True, prompt=prompter("n"),
+                            actions={"pull_request": StubAction()})
+
+        bootstrap_start.run_start(terminal, arguments(no_input=False))
+
+        self.assertNotIn("`", output(terminal))
 
 
 class AgentsChoiceTest(unittest.TestCase):

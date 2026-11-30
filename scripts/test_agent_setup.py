@@ -7,10 +7,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from skill_text_helpers import BOOTSTRAP_GUIDE_REFERENCES  # noqa: E402
 
 SCRIPT_PATH = Path(__file__).with_name("agent_setup.py")
 SPEC = importlib.util.spec_from_file_location("agent_setup", SCRIPT_PATH)
@@ -1194,6 +1198,28 @@ class AgentSetupTest(unittest.TestCase):
         self.assertEqual(
             before, (self.root / ".claude/agents/code-reviewer.md").read_text(encoding="utf-8")
         )
+
+
+class GuideReferencesViaToolEntryPointTest(unittest.TestCase):
+    """The reference files reach .claude/skills through the symlink that sync keeps
+    (research D11)."""
+
+    REPO_ROOT = SCRIPT_PATH.resolve().parent.parent
+
+    def test_references_appear_under_claude_skills_and_link_to_docs(self):
+        self.assertEqual(
+            "../.agents/skills", setup.SYMLINKS[Path(".claude/skills")]
+        )
+        self.assertEqual(
+            self.REPO_ROOT / ".agents/skills", (self.REPO_ROOT / ".claude/skills").resolve()
+        )
+        for tree in (".agents/skills", ".claude/skills"):
+            for name in BOOTSTRAP_GUIDE_REFERENCES:
+                ref = self.REPO_ROOT / tree / "bootstrap-guide/references" / f"{name}.md"
+                self.assertTrue(ref.is_file(), str(ref))
+                # lexically, as a reader of the file follows the link: both trees have one depth
+                target = os.path.normpath(ref.parent / "../../../../docs/bootstrap.md")
+                self.assertEqual(str(self.REPO_ROOT / "docs/bootstrap.md"), target)
 
 
 if __name__ == "__main__":

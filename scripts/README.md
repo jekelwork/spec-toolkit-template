@@ -17,6 +17,8 @@ python3 scripts/bootstrap.py init --description "What it does" --create-board
 python3 scripts/bootstrap.py github            # preview
 python3 scripts/bootstrap.py github --apply    # make the changes
 python3 scripts/bootstrap.py github --check    # exit 1 if anything differs
+python3 scripts/bootstrap.py check --json --report-exit  # exit 0, `exit <n>` as the last line of stderr
+python3 scripts/bootstrap.py start --no-input --report-exit  # exit 0, `exit <n>` as the last line of stdout
 python3 -m unittest scripts.test_bootstrap scripts.test_bootstrap_github scripts.test_bootstrap_check scripts.test_bootstrap_steps scripts.test_bootstrap_start
 ```
 
@@ -27,6 +29,11 @@ settings (the `github --check` logic; skipped with a note without `gh`, when `gh
 or before `project-context.toml` is valid), the board credential (optional; a non-failing hint appears when reviews are required and only `PROJECT_BOARD_TOKEN` is set), and the agent files
 of the selected tools, compared by content like `agent_setup.py sync` does. It writes nothing
 locally or on GitHub.
+
+`check`, `start` and `github` accept `--report-exit`: the process then exits 0 and prints
+`exit <n>`, the code it would have exited with, as the last line of stdout (of stderr with
+`check --json`, whose stdout stays one JSON document). A usage error prints none. See
+[Terminal, `--no-input` and exit codes](../docs/bootstrap.md#terminal---no-input-and-exit-codes).
 
 `check --json` (code in `bootstrap_steps.py`) prints exactly one JSON document on stdout, with all
 11 steps (`id`, `state`, `blocking`, `actor`, `needs_confirmation`, `performable`, `action`,
@@ -415,7 +422,9 @@ avoid mistaking examples for live entries; use Markdown links, single-line
 code spans, or fenced examples instead. Use plain-text field labels rather
 than linked labels. Nonstandard dependency-like fields and other structured
 fields with three-digit values that could be roadmap IDs are ambiguous and
-must be resolved rather than ignored.
+must be resolved rather than ignored. When a field label contains a sentence
+end, only the text after the last one is tested as a dependency label; the
+whole label is still checked for roadmap IDs as an unknown field.
 `--roadmap PATH` is for synthetic fixtures, not a way to bypass the real
 roadmap. The script reports entry notes but cannot interpret them or verify
 schema milestones. A caller must follow
@@ -459,8 +468,10 @@ Agent-level acceptance scenarios:
 Scans files passed as arguments for credential-shaped values. The pre-commit hook
 passes staged files, including `.env.example` files. OpenAI-style detection covers
 legacy, project (`sk-proj-`), and service-account (`sk-svcacct-`) keys, including
-underscores and hyphens in key material. Use placeholders in examples or mark
-deliberate fixtures with `secret-scan:ignore` on the same line.
+underscores and hyphens in key material. Detects GitHub tokens with the
+prefixes `ghp_`, `gho_`, `ghs_`, `ghu_`, `ghr_` and `github_pat_`. Use
+placeholders in examples or mark deliberate fixtures with `secret-scan:ignore`
+on the same line.
 
 Run the regression tests (also run by the Repository tools CI job):
 
@@ -482,6 +493,7 @@ python3 scripts/sync-roadmap-issues.py --apply-if-synced   # what a push to main
 - `--id NNN` limits issue changes to one canonical roadmap ID; otherwise entries are processed in file order. Roadmap and planning issues are found by their markers, not their titles.
 - The Epic body lists the entry's Description, Outcome, Scope (in), Scope (out), Depends on, Governed by and Notes, in that order, when present. Following lines (indented or not) continue the field and are joined with single spaces, as in the roadmap validator; blank lines are skipped and only a new field or a heading ends the field. Fenced code blocks, including their content, are dropped from the Epic body, and nested bullets and line breaks inside a field are flattened into one line, so keep roadmap fields to plain prose.
 - `planned` creates or updates an Epic, the `SPEC: <ID> Create and approve spec and plan` planning issue and one provisional `Phase 1: Kickoff — <Epic name>` Story (stable `phase-1` marker). Both are sub-issues of the Epic, and Phase 1 is blocked by the spec-and-plan issue. When the spec-and-plan issue closes as completed, only that blocker is cleared (never re-added; other blockers are preserved). There is no tasks planning issue. Once `specs/<feature>/tasks.md` exists, roadmap sync stops updating Phase 1 and leaves it to the Phase sync.
+- An open spec-plan planning issue's title and body are regenerated from the roadmap, and ticked checklist items stay ticked when the item text is unchanged. The body ends with a hidden `<!-- speckit-body-sha256: ... -->` line, the hash of the body with ticks, line endings and trailing whitespace ignored. The sync regenerates the issue only while the body still matches that hash (so a reworded template still reaches old issues), or, for an older body without the line, while every line is a line of the current or an earlier template. If someone edited the body, the sync leaves both the title and the body unchanged and warns, naming the first line that is not in the template when there is one. For an older body without the hash line, only added or changed lines count as edits. The sync also leaves the issue unchanged and warns when a ticked item has no identical item in the new template (a reworded step), so a tick is never lost: untick it or finish the step. Put notes in a comment so the sync can keep the issue up to date. Closed issues are never edited and never warned about.
 - `needs-info` keeps the Epic and labels it `needs-info`; any existing planning and Phase issues are closed as not planned. Returning to `planned` creates missing planning issues and reopens the same paused Phase issues. `deferred` closes open Epic, planning and Phase issues as not planned; returning to `planned` reopens those same Phase issues. `abandoned` and removed entries are closed as not planned and labeled `abandoned`; their Phase issues are retired and never reopened automatically. Closing an entry is blocked while any Phase is In progress, In review or Done, so resolve that work explicitly first. `undecided` creates no issues. The roadmap sync does not reopen a completed Epic; the Phase sync reopens it if checkbox changes make Phase work incomplete again.
 - Dependencies are synchronized as GitHub "blocked by" links between marked roadmap Epics. Only stale links between those epics are removed; unrelated links are preserved.
 - Only trusted issues are matched by marker, for lookups, removals and dependencies alike: the author is a bot (any login ending in `[bot]`, so every App installed on the repository), or the `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`, or the issue carries an `Epic`, `Story` or `Planning` label (setting a label needs triage rights, so legitimate issues of a departed author or a private member reported as `CONTRIBUTOR` still match and no duplicate Epic is created). Other marker copies are ignored with a warning and are never closed, labelled or commented on.
@@ -583,6 +595,14 @@ python3 scripts/sync-project-status.py --all --project-owner example-org --proje
   the auto-add workflows unchanged. If the linked-PR workflow was disabled during
   rollout, re-enable it after this change is merged. These are manual Project
   settings; merging code does not change the workflow toggle.
+- Standalone typed issues (`CHORE:`, `CI:`, `DOCS:`, `FIX:`, `REFACTOR:`, `SPEC:`, `TEST:`) reach
+  the board only when the Auto-add to project workflow (Workflows > Auto-add to project > Edit) is
+  on for this repository with the filter `is:issue is:open`. GitHub's default `is:issue,pr is:open label:bug` adds only open issues and
+  pull requests labelled `bug`; a PR with `Closes #n` already moves its issue. The free plan limits auto-add
+  workflows. The API can read whether the workflow is on but cannot set it, and the toolkit's query
+  does not return its repository or filter, so enabling it and choosing the filter are manual
+  steps. `bootstrap.py github` and `check` do not report this workflow yet (roadmap entry 011).
+  Existing issues are added only when next updated, not all at once.
 - The workflow reconciles phase-branch pushes, phase PR changes, issue close/reopen
   and label events, and runs a daily `--all` safety pass. Dispatch it with an issue
   number for a targeted run or leave it empty to apply to all issues.
