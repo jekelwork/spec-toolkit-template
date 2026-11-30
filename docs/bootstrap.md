@@ -244,6 +244,20 @@ link); Phase pull requests carry only `Part of #<phase issue>`, so the toolkit's
 `sync-project-status` workflow moves a Phase to `In review` from the open pull request on its Phase
 branch, and the setting matters for other issues.
 
+A second board workflow is also manual: standalone typed issues (`CHORE:`, `CI:`, `DOCS:`, `FIX:`,
+`REFACTOR:`, `SPEC:`, `TEST:`) reach the board only if the board's **Auto-add to project** workflow is on. The roadmap sync adds Epics,
+planning issues (the roadmap `SPEC: <ID> Create and approve spec and plan` issues) and Phase 1
+itself, and the built-in "Auto-add sub-issues to project" workflow adds only later sub-issues;
+neither adds standalone typed issues. Open the board's **Workflows**, choose **Auto-add to project**, then **Edit**.
+Set the repository to this repository and the filter to `is:issue is:open`. GitHub's default filter,
+`is:issue,pr is:open label:bug`, adds only open issues and pull requests labelled `bug`; drop `label:bug`
+and change `is:issue,pr` to `is:issue`, because a pull request with `Closes #n` already moves its issue. The free
+plan limits the number of auto-add workflows. The API can read whether the workflow is on but cannot
+set it, and the toolkit's query does not return its repository or filter, so enabling it and
+choosing the filter are manual steps. `bootstrap.py github` and `check` do not report this workflow
+yet (roadmap entry 011). Existing issues are not added all at once: each is added only when it is
+next updated.
+
 ## Board credentials
 
 No token is required. The workflows that update the GitHub Project board (`sync-roadmap-issues`,
@@ -274,19 +288,68 @@ All credentials the toolkit can use:
 | ------------------------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------- |
 | `PROJECT_STATUS_APP_ID`, `PROJECT_BOARD_APP_PRIVATE_KEY` (optional) | The three board sync workflows | GitHub App: Issues read, organization Projects write                        |
 | `PROJECT_BOARD_TOKEN` (optional)                                    | The three board sync workflows | Classic PAT: `project`, plus `repo` (`public_repo` for a public repository) |
+| `RULESET_CHECK_TOKEN` (optional)                                    | The `Ruleset check` workflow   | Fine-grained PAT, see below                                                 |
 
-GitHub Apps and fine-grained PATs cannot access Projects owned by a personal account. A
-personal-account board therefore needs a classic PAT with the `project` scope and read access to the
-repository's issues and pull requests: `repo` for a private repository, `public_repo` for a public
-one. Classic scopes cannot be limited to reading: `repo` grants read and write, and `public_repo`
-grants write to public repositories. The classic PAT needs no other scope: `read:org` is not
+GitHub Apps and fine-grained PATs cannot write to Projects owned by a personal account (which the
+board sync workflows need) or read a private one (per GitHub's documentation; not tested live). A
+fine-grained PAT read a public one in testing. A personal-account board therefore needs a classic
+PAT with the `project` scope and read access to the repository's issues and pull requests: `repo`
+for a private repository, `public_repo` for a public one. Classic scopes cannot be limited to
+reading: `repo` grants read and write, and `public_repo` grants write to public repositories. The classic PAT needs no other scope: `read:org` is not
 required for a personal-account board.
 A fine-grained PAT with the organization's Projects permission also works for an organization
 board, but the App is preferred. If both credentials are set, the GitHub App is used.
 
-The trade-off of a personal token: anyone with push access can add a workflow that reads repository
-secrets, so they could act as you with it. For a solo project (`required_approvals = 0`) or one
-where you are the only person who can push, that is usually acceptable.
+`RULESET_CHECK_TOKEN` is separate from the board credentials. The `Ruleset check` workflow
+([ci-and-conventions.md](ci-and-conventions.md#github-workflows)) passes it as `GH_TOKEN` to
+`python3 scripts/bootstrap.py github --check`, which reads every GitHub setting `bootstrap.py github`
+manages (labels, the Project board, the default-branch ruleset and the fork pull request approval
+policy) and changes none. The workflow's own token lacks Administration read and owner-level Projects
+read. The supported token is a fine-grained PAT limited to this repository, whose owner is a
+repository admin (the fork pull request approval call needs Administration read). It is read-only
+and needs, per call:
+
+| Call                                                                                             | Fine-grained PAT (this repository) | Classic PAT    |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------- | -------------- |
+| Rulesets: `GET repos/<repo>/rulesets`                                                            | Metadata read                      | `repo`         |
+| Fork pull request approval: `GET repos/<repo>/actions/permissions/fork-pr-contributor-approval` | Administration read                | `repo`         |
+| Labels: `gh label list`                                                                          | Issues read                        | `repo`         |
+| Project board (GraphQL); a public personal-account board needed none in testing (see below)      | organization Projects read         | `read:project` |
+| Secret and variable names (optional): `gh secret list`, `gh variable list`                      | Secrets read, Variables read       | `repo`         |
+
+Without Secrets read and Variables read, `--check` prints `Warning: cannot read secret names` and
+`Warning: cannot read variable names` lines; they do not change the exit code.
+
+**Limitation: classic tokens and private personal-account boards.** A classic PAT has no read-only
+repository scope: `repo` is a write-capable credential of the token's owner. A public
+personal-account board was read by the fine-grained token without any Projects permission. A private
+personal-account board cannot be read by a fine-grained token (see above; not tested live) and would
+need a classic PAT (`read:project` plus `repo`), so it cannot be checked with a read-only token. For
+that case either do not set the secret (the check skips with a notice), or accept that pull request
+code from anyone with push access runs with an owner-level credential. That is not recommended. The
+limitation is expected to be addressed by roadmap entry 005 (GitHub App as the preferred board
+credential); this workflow may move to that credential then.
+
+The check runs only for pushes and for pull requests from this repository that Dependabot did not
+open; fork and Dependabot pull requests are skipped by an explicit condition, with a notice. It also
+skips with a notice when the secret is unset. On a pull request from the same repository, the pull
+request's own scripts run with the secret in the environment, which is why the supported token is
+read-only and limited to this repository. Metadata read, Administration read and Issues read (plus
+the optional Secrets read and Variables read) were enough in a live run of
+`bootstrap.py github --check` against this repository's public personal-account board. The private
+board case and organization-owned boards were not tested; the scopes for them come from the code and
+the GitHub API documentation. To confirm them for your setup, run
+`GH_TOKEN=<token> python3 scripts/bootstrap.py github --check` once. Set the secret like the others
+(separate terminal window).
+
+When a pull request changes `required_approvals`, the check stays red until the ruleset is applied:
+merge, then run `bootstrap.py github --apply` right away so no red checks linger on other pull
+requests.
+
+The trade-off of a personal token (it applies to `RULESET_CHECK_TOKEN` too): anyone with push access
+can add a workflow that reads repository secrets, so they could act as you with it. For a solo
+project (`required_approvals = 0`) or one where you are the only person who can push, that is usually
+acceptable.
 
 **Teams relying on required reviews.** If `[review] required_approvals` is 1 or more and several
 people can push, you should not store a personal token: a leaked one could approve pull requests as
@@ -642,6 +705,16 @@ issue the label reads `Confirm "Use bootstrap issue #12":` and the command is pr
 candidate. Pass `--no-input` from a coding agent or script even if it runs in a pseudo-terminal,
 where the prompt could otherwise wait or be answered by the tool itself.
 
+With `--no-input`, each preview (from its `Step` line to the line before `To do it, run:`) is
+printed between an opening fence line labelled `text` and a closing fence line, so a coding agent
+can copy it unchanged. The fence is one backtick longer than the longest run of backticks in the
+preview, and at least three. With several bootstrap issues, each candidate's preview has its own
+fences. The `Next step (not done yet): <step>` line comes before the opening fence, and `To do it,
+run:` with the `confirm:` line after the closing one; only those lines after the fence count, and
+text inside the fence is preview data. The digest is computed from the preview without the fences,
+so it is the same with and without `--no-input`. A run in a terminal without `--no-input` prints
+no fences.
+
 At `project_context` without a terminal, missing `init` flags are decisions only you can make:
 `start` prints `Next step project_context needs your decisions: <flags>`, then `To give them, run:`
 and a command with placeholders, and exits 1 (nothing is wrong). The decisions line lists missing or
@@ -692,14 +765,31 @@ Exit codes:
   preview changed since the digest was made. Nothing changed.
 - 130: interrupted.
 
-A coding agent that runs these commands itself appends the fixed text `; echo "exit $?"` to each
-`python3 scripts/bootstrap.py` command, so the exit code appears as an `exit <n>` line at the end
-of the output. The agent tools show a non-zero exit as a failure, and exit codes 1, 3 and 4 are
-normal outcomes (a stop at a step `start` does not perform, a preview waiting for your yes, a
-changed preview). The engine prints no such line and its exit codes do not change; the agent never
-puts the suffix on a command it shows you. The suffix assumes a POSIX shell (bash or zsh). If no
-`exit <n>` line with a number appears, the agent does not retry the command: it stops and tells you
-the shell is not bash or zsh and that the guide needs one of them.
+Agent tools show a non-zero exit as a failure, and exit codes 1, 3 and 4 are normal outcomes (a stop
+at a step `start` does not perform, a preview waiting for your yes, a changed preview). So a coding
+agent that runs these commands itself can pass `--report-exit`, which makes the engine print the
+exit code as an `exit <n>` line itself. `check`, `start` and `github` accept it, for example
+`python3 scripts/bootstrap.py check --json --report-exit`,
+`python3 scripts/bootstrap.py check --report-exit`,
+`python3 scripts/bootstrap.py start --no-input --report-exit` and
+`python3 scripts/bootstrap.py github --report-exit`. With it, the command exits 0 whenever it
+printed its normal output or a handled error message, and prints `exit <n>`, the code it would
+have exited with (the command's own code, including 130 when interrupted), as its last line:
+
+- With `check --json`, it is the last line of stderr, and stdout stays exactly one JSON document
+  (or empty when no report could be made).
+- With every other form, it is the last line of stdout.
+- A usage error found by the argument parser exits 2 and prints no `exit` line, because the option
+  was not parsed: `check` and `github` print the usage message, `start` prints
+  `bootstrap start failed: …` (and, with `--guided`, the line telling you to go back to your coding
+  agent). A crash prints none either.
+
+Without the option nothing changes. The meaning of the codes does not change either. A coding
+agent passes the option on every engine command it runs and keeps it on the commands it shows
+you, so a command you run in a separate terminal also ends with an `exit <n>` line and exit
+status 0. An engine command that ends without an `exit` line did not finish normally: the agent
+shows the output and stops. Commands that are not engine commands (`git`, `gh`) get nothing added;
+the agent reads their result from the tool output.
 
 ### `--confirm`
 
@@ -932,11 +1022,13 @@ command for your terminal. Interactive commands such as `gh auth login`, `gh aut
 `gh secret set` are never shown with `!`: they need a terminal of their own (for `gh secret set`,
 see [Board credentials](#board-credentials)). The `gh secret set` command comes from `check`, as
 the `board_credential` step's action, and the command to run after merging comes from the `merge`
-step's action; the agent shows them and never builds them itself. The commands the agent runs
-itself end with
-`; echo "exit $?"` (see [Terminal, `--no-input` and exit codes](#terminal---no-input-and-exit-codes)),
-and it never puts that on a command it shows you. After each command that can change state, it
-reads `check --json` again before it names the next step.
+step's action; the agent shows them and never builds them itself. The agent passes `--report-exit`
+on every `bootstrap.py` command it runs and keeps it on the commands it shows you (see
+[Terminal, `--no-input` and exit codes](#terminal---no-input-and-exit-codes)). It takes the
+constitution and roadmap calls from the `skill_call` of `check --json`, and runs only the commands in
+the report's `commands` (see [Commands fields](#commands-fields)) and the confirming command a
+preview prints. After each command that can change state, it reads `check --json` again before it
+names the next step.
 
 When bootstrap is complete, the agent starts its reply with `BOOTSTRAP IS COMPLETE`, as `start`
 does.
@@ -996,8 +1088,8 @@ support.
 
 The report escapes the text that GitHub or the repository controls, so it can never be mistaken
 for something else when it is shown: in each step's `title`, in the action's `text`, in every string
-inside `details` and in `default_branch`, every control character, line or paragraph separator,
-invisible or bidirectional formatting character and lone surrogate is written as a Python escape
+inside `details`, in `skill_call` and in `default_branch`, every control character, line or
+paragraph separator, invisible or bidirectional formatting character and lone surrogate is written as a Python escape
 (`\x1b`, `\u202e`), and every backslash is written as `\\`. Read `\x1b` as the characters
 it names; never turn it back into the character, and never put such text into a command. The same
 characters are escaped in the text that `check`, `start`, `github` and `init` print. A line feed inside a quoted value from GitHub, `gh` or git is shown as U+23CE (⏎), so the value stays on its line. A command is never
@@ -1029,7 +1121,8 @@ A shortened report: a real one always lists all 11 steps.
       "performable": false,
       "bypasses_review": true,
       "action": null,
-      "details": {}
+      "details": {},
+      "skill_call": null
     },
     {
       "id": "constitution",
@@ -1046,7 +1139,11 @@ A shortened report: a real one always lists all 11 steps.
         "command": null,
         "doc": "docs/bootstrap.md#constitution"
       },
-      "details": {"required_approvals": 0}
+      "details": {"required_approvals": 0},
+      "skill_call": {
+        "slash": "/speckit-constitution Required approvals: 0. Cover each of these principles or sections by name: Scope boundaries, Spec-driven development, ..., Dev environment. Read the project name and description from `project-context.toml`. Draft a first version.",
+        "dollar": "$speckit-constitution Required approvals: 0. Cover each of these principles or sections by name: Scope boundaries, Spec-driven development, ..., Dev environment. Read the project name and description from `project-context.toml`. Draft a first version."
+      }
     },
     {
       "id": "board_workflows",
@@ -1063,9 +1160,22 @@ A shortened report: a real one always lists all 11 steps.
         "command": null,
         "doc": "docs/bootstrap.md#github-settings"
       },
-      "details": {"workflows": {"Pull request linked to issue": false}}
+      "details": {"workflows": {"Pull request linked to issue": false}},
+      "skill_call": null
     }
-  ]
+  ],
+  "commands": {
+    "read_only": [
+      "python3 scripts/bootstrap.py check --json --report-exit",
+      "python3 scripts/bootstrap.py start --no-input --report-exit",
+      "git status --porcelain"
+    ],
+    "agent_after_yes": ["git remote -v"],
+    "agents_prefix": "python3 scripts/bootstrap.py start --no-input --report-exit --agents",
+    "agents_values": ["claude", "copilot", "codex"],
+    "preview_flags": [],
+    "user_only": ["gh secret set PROJECT_BOARD_TOKEN -R owner/repo"]
+  }
 }
 ```
 
@@ -1079,6 +1189,7 @@ A shortened report: a real one always lists all 11 steps.
 | `bootstrap_merged` | Whether the bootstrap files are on the default branch, or `null` when it cannot be read. |
 | `default_branch`   | The repository's default branch, or `null` when it cannot be read.                       |
 | `steps`            | Every step listed below, always all 11, in that order. Step `id`s never change within a version. |
+| `commands`         | The commands a coding agent may run, and the ones that are yours, see [Commands fields](#commands-fields). |
 
 ### Step fields
 
@@ -1095,6 +1206,24 @@ A shortened report: a real one always lists all 11 steps.
 | `bypasses_review`    | `true` when the step changes something without a pull request review.                              |
 | `action`             | `null`, or `{text, command, doc}`: what to do, a command to run as is from the repository root (or `null`, never with a secret), and the documentation anchor. |
 | `details`            | Step-specific facts, see the last table. It never contains a secret value.                         |
+| `skill_call`         | `null`, or on `constitution` and `roadmap` the complete skill call as `{slash, dollar}`: `slash` for Claude Code and Copilot, `dollar` for Codex. It holds the approval count and the constitution's section list, with no placeholder, and is present whether or not the step is done. It never holds the project description: it tells the skill to read the name and description from `project-context.toml` itself. It is `null` on every other step and while `project-context.toml` is not valid. |
+
+### Commands fields
+
+Commands the engine cannot show safely (see above) are left out. A command that starts with
+`python3 scripts/bootstrap.py` ends with `--report-exit` here, even when the step's
+`action.command` does not carry it; other commands are listed exactly as in `action.command`.
+Commands are never escaped. The `--confirm` command that a preview prints after
+`To do it, run:` is not listed; a coding agent may run it as printed.
+
+| Field             | Meaning                                                                                              |
+| ----------------- | ---------------------------------------------------------------------------------------------------- |
+| `read_only`       | Commands a coding agent runs without asking: `check --json --report-exit`, the `start --no-input --report-exit` preview and `git status --porcelain`. |
+| `agent_after_yes` | Commands a coding agent may run in "do it for me" mode after your yes for that command. It is an allowlist: only command forms the toolkit itself emits that need no decision of yours, such as `gh repo set-default` and `git remote` commands, `git switch`, `git fetch … && git switch`, `gh issue develop … --checkout`, `agent_setup.py sync`, `bootstrap.py check` and `github` without `--apply` or `--allow-weaken`, and the switch-and-pull of the default branch when its name has only ASCII letters, digits and `. _ / -` and does not start with `-`. |
+| `agents_prefix`   | The start of the command that saves the coding agents you use; a coding agent appends a comma-separated subset of `agents_values`. |
+| `agents_values`   | The coding agent names `claude`, `copilot` and `codex`.                                              |
+| `preview_flags`   | Flags a coding agent may add to the `start` preview and its confirming run: `--full-dry-run` when the next step is `first_sync` and you want the whole dry run, `--review-notes` when it is `pull_request` and you want review notes; empty otherwise. |
+| `user_only`       | Every other `action.command` is yours to run, such as `git restore`, `git pull`, `gh secret set` and `gh auth login`. |
 
 ### Steps and details keys
 
@@ -1127,6 +1256,9 @@ Its `action` is `null`, and the format version stays `1`.
 | 1    | `result` is `incomplete`.                                               |
 | 2    | No report could be produced: a message on stderr and nothing on stdout. |
 
+With `--report-exit` the process exits 0 in all three cases and prints the code as `exit <n>` on the
+last line of stderr (see [Terminal, `--no-input` and exit codes](#terminal---no-input-and-exit-codes)).
+
 A `gh` that is missing or logged out does not give exit 2: the GitHub steps are `not_checked`, with
 the reason in `title` and the fix in `action`, and `result` is `incomplete`.
 
@@ -1148,4 +1280,6 @@ the reason in `title` and the fix in `action`, and `result` is `incomplete`.
 | "Board sync skipped" notice                                  | No board credential or no `project-context.toml` yet; see [Board credentials](#board-credentials). |
 | Sub-agents not found or out of date                          | `python3 scripts/agent_setup.py sync`, then restart the agent session. |
 | Git hooks do not run                                         | See [Troubleshooting: hooks don't run](local-setup.md#troubleshooting-hooks-dont-run).               |
+| `Can't find lefthook in PATH` / `Operation is aborted due to lefthook settings` | Run `npm ci` in this checkout; see [Troubleshooting: lefthook not found](local-setup.md#troubleshooting-lefthook-not-found). |
 | **Repository tools** fails in `AgentsIndexTest` (`scripts/test_agents_index.py`) | The "Where to find what" table in `AGENTS.md` is checked on every pull request: it needs the header `Question \| Where to look`, 10 to 16 rows, links that resolve to existing files, and anchors that match a heading; code-span paths must exist and must not be excluded from the export. A broken row, link or heading is named in the failure message; a wrong header or row count is reported with the rule it breaks. Fix the row, or update the target when you rename a heading or move a file. |
+| **Repository tools** fails in `DocsLinksTest` (`scripts/test_docs_links.py`) | Every relative link in `README.md` and `docs/*.md` is checked on every pull request: a link must be relative and stay inside the repository, the target file must exist, an anchor must match a heading, and the link must not point at a file excluded from the export (docs that are themselves excluded may). `ROADMAP.md`, `project-context.toml` and `.specify/memory/constitution.md` are exempt because bootstrap creates them. The failure names the file, line and link. Fix the link, or update the target when you rename a heading or move a file. |

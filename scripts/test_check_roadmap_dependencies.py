@@ -407,6 +407,35 @@ class DependencyCliTest(unittest.TestCase):
         self.assertEqual(data['result'], 'ready')
         self.assertIn('`Prerequisite items: 2`', data['entry']['notes'])
 
+    def test_wrapped_prose_with_a_later_colon_is_not_a_field(self):
+        wrapped = (
+            'Kept apart; there is no hard\n'
+            'prerequisite. With the filter `is:issue is:open` the list\n'
+            'shows open issues. Dependencies. Note: see `a:b`.\n'
+            'Needs work. Then: done.'
+        )
+        process, data = self.json_check(entry('001', notes=wrapped))
+        self.assertEqual(process.returncode, 0, process.stdout)
+        self.assertEqual(data['result'], 'ready')
+        self.assertIn('prerequisite. With the filter', data['entry']['notes'])
+
+    def test_malformed_dependency_fields_still_fail_next_to_wrapped_prose(self):
+        lines = (
+            'Prerequisite items: 2', 'Needs: 2', '- Prerequisites: 002',
+            '  We wait. Blocked by: 002', '- Note. Depends on: 002',
+            '- Needs work. Blocked by: 002', 'Prerequisites. Note: 002',
+            '  Note. Requires: none', '  e.g. prerequisites: 002',
+            '  Really! Prerequisites: 002',
+        )
+        for line in lines:
+            with self.subTest(line=line):
+                roadmap = entry('001', notes='Prose. With `is:issue` text.\n' + line)
+                self.assert_invalid(roadmap, 'depends on')
+
+    def test_unknown_field_after_a_sentence_still_checks_roadmap_ids(self):
+        roadmap = entry('001') + '- **Description:** Text.\n  Owner. Team: 002\n'
+        self.assert_invalid(roadmap, 'roadmap id')
+
     def test_all_canonical_shape_field_labels_receive_dependency_and_id_checks(self):
         dependency_labels = ('(API) Dependencies', '2 Prerequisites',
                              r'\(API\) Depends on', 'Å Dependencies', '$ Prerequisites')
@@ -684,6 +713,43 @@ class DependencyCliTest(unittest.TestCase):
                             'depends on')
         self.assert_invalid(entry('001', notes='Background') +
                             '* **Depends on:** 002\n' + entry('002'), 'depends on')
+
+
+class FieldRegexPerformanceTest(unittest.TestCase):
+    def test_label_regexes_do_not_backtrack_on_marker_runs(self):
+        # Each match runs in a child process so a regression fails at the
+        # timeout instead of stalling the run for minutes.
+        snippet = (
+            'import importlib.util, sys\n'
+            'spec = importlib.util.spec_from_file_location("m", sys.argv[1])\n'
+            'module = importlib.util.module_from_spec(spec)\n'
+            'spec.loader.exec_module(module)\n'
+            'found = getattr(module, sys.argv[2]).match(sys.stdin.read())\n'
+            'print("match" if found else "no match")\n'
+        )
+        timeout = 5
+        n = 1500
+        # (line, expected result for both regexes); the expectations come from
+        # the original regexes run at n=15, where they finish at once.
+        lines = {
+            'stars then letters': ('- ' + '*' * n + 'a' * n, 'no match'),
+            'underscores then spaces': ('- ' + '_' * n + ' ' * n + 'a', 'no match'),
+            'stars only': ('*' * n, 'no match'),
+            'leading blanks then letters': (' ' * 40000 + 'a' * 40000, 'no match'),
+            'marker run with colon': ('- a' + '*' * n + 'b:', 'match'),
+        }
+        for name in ('STRUCTURED_FIELD', 'PLAIN_STRUCTURED_FIELD'):
+            for label, (line, expected) in lines.items():
+                with self.subTest(regex=name, line=label):
+                    try:
+                        process = subprocess.run(
+                            [sys.executable, '-I', '-c', snippet, str(SCRIPT), name],
+                            input=line, capture_output=True, text=True, timeout=timeout,
+                        )
+                    except subprocess.TimeoutExpired:
+                        self.fail(f'match did not finish within {timeout} s (regex backtracking)')
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    self.assertEqual(process.stdout.strip(), expected)
 
 
 if __name__ == '__main__':

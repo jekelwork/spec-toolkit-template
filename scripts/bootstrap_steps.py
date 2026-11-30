@@ -170,10 +170,11 @@ def _escaped(value):
 
 def escape_report(report):
     """A copy of the `check --json` report with the text a guide agent would echo escaped once:
-    each step's `title`, its action's `text`, every string in its `details`, and
-    `default_branch`. Commands, documentation links, ids and states are left alone; the format
-    stays version 1 (only unsafe characters, and backslashes, are shown differently). The report
-    `start` reads is not escaped: it escapes where it prints."""
+    each step's `title`, its action's `text`, every string in its `details` and in its
+    `skill_call`, and `default_branch`. Commands (an action's `command`, and the top-level
+    `commands`, which `_listed` already keeps to safe entries), documentation links, ids and states
+    are left alone; the format stays version 1 (only unsafe characters, and backslashes, are shown
+    differently). The report `start` reads is not escaped: it escapes where it prints."""
     escaped = dict(report)
     if isinstance(escaped.get("default_branch"), str):
         escaped["default_branch"] = display_text.printable(escaped["default_branch"])
@@ -183,6 +184,8 @@ def escape_report(report):
                     details=_escaped(step.get("details") or {}))
         if step.get("action"):
             step["action"] = dict(step["action"], text=display_text.printable(step["action"]["text"]))
+        if step.get("skill_call"):
+            step["skill_call"] = _escaped(step["skill_call"])
         steps.append(step)
     if "steps" in report:
         escaped["steps"] = steps
@@ -495,14 +498,8 @@ def _local_context(root):
 
 def _approvals(root, ctx):
     """The approval count: the default branch's file once merged, else the local one."""
-    try:
-        if ctx.bootstrap_merged:
-            return project_context.required_approvals(
-                project_context.parse_context(ctx.context_text))
-    except (ValueError, TypeError):
-        return None
-    local, _ = _local_context(root)
-    return None if local is None else project_context.required_approvals(local)
+    config = _valid_context(root, ctx)
+    return None if config is None else project_context.required_approvals(config)
 
 
 def detect_project_context(root, ctx, warning):
@@ -1228,6 +1225,136 @@ def _result(steps):
     return "complete"
 
 
+# The sections the constitution call names, as docs/bootstrap.md "Constitution" lists them; a test
+# keeps the two equal.
+CONSTITUTION_SECTIONS = (
+    "Scope boundaries", "Spec-driven development", "Traceable work tracking", "Git workflow",
+    "Merge gates", "Team-decision rules", "Security principle", "Quality gate",
+    "Technology baseline", "Dev environment")
+CONSTITUTION_CALL = ('Required approvals: {approvals}. Cover each of these principles or '
+                     'sections by name: {sections}. Read the project name and description from '
+                     '`project-context.toml`. Draft a first version.')
+ROADMAP_CALL = ('Read the project name and description from `project-context.toml`. '
+                'Draft a first version with one entry.')
+SKILL_CALLS = {"constitution": ("speckit-constitution", CONSTITUTION_CALL),
+               "roadmap": ("roadmap-write", ROADMAP_CALL)}
+
+
+def _valid_context(root, ctx):
+    """The validated project-context.toml (the default branch's once merged, else the local one),
+    or None while it is missing or invalid."""
+    if ctx.bootstrap_merged:
+        try:
+            return project_context.parse_context(ctx.context_text)
+        except (ValueError, TypeError):
+            return None
+    return _local_context(root)[0]
+
+
+def skill_calls(root, ctx):
+    """Step id to the `slash` and `dollar` forms of its skill call, with the facts filled in;
+    empty while project-context.toml is not valid (the approval count comes from it). The call
+    never holds the project description: the skill reads it from project-context.toml itself."""
+    config = _valid_context(root, ctx)
+    if config is None:
+        return {}
+    facts = {"approvals": project_context.required_approvals(config),
+             "sections": ", ".join(CONSTITUTION_SECTIONS)}
+    return {step_id: {"slash": f"/{skill} {template.format(**facts)}",
+                      "dollar": f"${skill} {template.format(**facts)}"}
+            for step_id, (skill, template) in SKILL_CALLS.items()}
+
+
+REPORT_EXIT = "--report-exit"
+ENGINE_COMMAND_PREFIX = "python3 scripts/bootstrap.py "
+READ_ONLY_COMMANDS = (
+    f"{ENGINE_COMMAND_PREFIX}check --json {REPORT_EXIT}",
+    f"{ENGINE_COMMAND_PREFIX}start --no-input {REPORT_EXIT}",
+    "git status --porcelain")
+AGENTS_PREFIX = f"{ENGINE_COMMAND_PREFIX}start --no-input {REPORT_EXIT} --agents"
+PREVIEW_FLAGS = {"first_sync": "--full-dry-run", "pull_request": "--review-notes"}
+SAFE_BRANCH = re.compile(r"[A-Za-z0-9._/][A-Za-z0-9._/-]*\Z")
+ANY = None  # in an allowed shape: one argument that does not start with `-`
+# The only `action.command` shapes (as shlex words) the guide may run after a yes: the shapes of
+# the ones the engine emits that the skill does not reserve for the user. Everything else is the
+# user's, so a new command is the user's until it is added here.
+AGENT_COMMANDS = (
+    ("python3", "scripts/agent_setup.py", "sync"),  # detect_prerequisites
+    ("python3", "scripts/agent_setup.py", "check"),  # detect_prerequisites
+    ("python3", "scripts/bootstrap.py", "check"),  # the "run the check again" actions
+    ("python3", "scripts/bootstrap.py", "github"),  # github_settings: the preview
+    ("python3", "scripts/bootstrap.py", "github", "--check"),  # github_settings
+    ("gh", "repo", "set-default", ANY),  # repository_mismatch
+    ("git", "remote", "-v"),  # OriginReads.stop
+    ("git", "remote", "get-url", "--push", "--all", "origin"),  # OriginReads.stop
+    ("git", "remote", "set-url", "origin", ANY),  # origin_url_stop
+    ("gh", "issue", "develop", ANY, "--base", ANY, "--name", ANY, "--checkout"),  # bootstrap_issue
+    ("git", "switch", ANY),  # bootstrap_issue, pull_request
+    ("git", "fetch", "origin", ANY, "&&", "git", "switch", ANY),  # bootstrap_issue
+)
+
+
+def _matches(shape, words):
+    return len(shape) == len(words) and all(
+        (not word.startswith("-")) if want is ANY else want == word
+        for want, word in zip(shape, words))
+
+
+def _agent_may_run(command, default_branch):
+    """True when `command` (an `action.command`) is one the guide may run after a yes: one of
+    `AGENT_COMMANDS`, or the default branch's switch-and-pull pair when its name is plain."""
+    if (isinstance(default_branch, str) and SAFE_BRANCH.match(default_branch)
+            and command == f"git switch {default_branch} && git pull --ff-only origin "
+                           f"{default_branch}"):
+        return True
+    # `shlex.split` is no shell parser: each ` && ` part must come back from `shlex.join`
+    # unchanged, so it holds no unquoted operator, substitution or redirect
+    words = []
+    for part in command.split(" && "):
+        try:
+            part_words = shlex.split(part)
+        except ValueError:
+            return False
+        if shlex.join(part_words) != part or "&&" in part_words:
+            return False
+        words += (["&&"] if words else []) + part_words
+    return any(_matches(shape, words) for shape in AGENT_COMMANDS)
+
+
+def _listed(command):
+    """`command` as the report lists it: an engine command ends with `--report-exit`; None for one
+    that holds an escaped or output-unsafe character."""
+    if display_text.printable(command) != command:
+        return None
+    if command.startswith(ENGINE_COMMAND_PREFIX) and not command.endswith(f" {REPORT_EXIT}"):
+        return f"{command} {REPORT_EXIT}"
+    return command
+
+
+def commands_report(steps, next_step, default_branch):
+    """The report's `commands`: what the guide runs unasked, after a yes, and what stays the
+    user's (research D10); every listed `action.command` of the steps is in `agent_after_yes` or
+    `user_only`, once, in step order (a command left out as unsafe is in neither)."""
+    agent, user = [], []
+    for step in steps:
+        command = (step.action or {}).get("command")
+        listed = _listed(command) if command else None
+        if listed is None:
+            continue
+        target = agent if _agent_may_run(command, default_branch) else user
+        if listed not in target:
+            target.append(listed)
+    flag = PREVIEW_FLAGS.get(next_step)
+    return {
+        "read_only": list(READ_ONLY_COMMANDS),
+        "agent_after_yes": agent,
+        "agents_prefix": AGENTS_PREFIX,
+        "agents_values": list(agent_setup.TOOLS),
+        "preview_flags": [flag] if flag else [],
+        "user_only": user,
+    }
+
+
 def build_report(root, run, remote_default, push_remote_default=None):
     """The `check --json` document: every step recomputed, nothing written (contract check-json).
 
@@ -1299,11 +1426,13 @@ def build_report(root, run, remote_default, push_remote_default=None):
     }
     steps = [found[entry.id] for entry in CATALOGUE]
     next_step = next((step.id for step in steps if step.blocking and step.state != "done"), None)
+    calls = skill_calls(root, ctx)
     return {
         "format_version": FORMAT_VERSION,
         "result": _result(steps),
         "next_step": next_step,
         "bootstrap_merged": ctx.bootstrap_merged,
         "default_branch": ctx.default_branch,
-        "steps": [asdict(step) for step in steps],
+        "steps": [dict(asdict(step), skill_call=calls.get(step.id)) for step in steps],
+        "commands": commands_report(steps, next_step, ctx.default_branch),
     }

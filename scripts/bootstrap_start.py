@@ -196,7 +196,7 @@ class Env:
     init: Callable = None  # bootstrap.init(args, root, run, is_tty, prompt), injected by `main`
     validate_context: Callable = None  # bootstrap.validate(context); raises ValueError
     toml_string: Callable = None  # bootstrap.toml_string(text): how a string is written
-    args: object = None  # the parsed options, set by `run_start`
+    args: object = None  # the parsed options, set by `run_cli`
     session: dict = field(default_factory=dict)  # values a step gathered, keyed by step id
     clock: Callable = time.time  # seconds since the epoch; injected so polling never waits
     sleep: Callable = time.sleep
@@ -501,7 +501,10 @@ def _init_flags(env, invalid=()):
 
 def _confirm_command(env, step, digest, issue=None, named=False):
     """The full command that confirms this preview, to print after `To do it, run:`."""
-    parts = [START_COMMAND, _confirm_flags(step, digest, issue, named)]
+    parts = [START_COMMAND]
+    if getattr(env.args, "report_exit", False):  # the guide copies the command unchanged
+        parts.append("--report-exit")
+    parts.append(_confirm_flags(step, digest, issue, named))
     if step["id"] == PROJECT_CONTEXT:  # the confirmed run recomputes the digest from the flags
         parts.extend(_init_flags(env))
     if step["id"] == FIRST_SYNC and getattr(env.args, "full_dry_run", False):
@@ -589,11 +592,24 @@ def _confirm_flags(step, digest, issue, named):
     return flags
 
 
+def _show_block(env, block):
+    """Print a preview block; under `--no-input` between fence lines the guide copies as they are
+    (FR-011): one backtick longer than the longest run in the block, and at least 3."""
+    if not getattr(env.args, "no_input", False):
+        env.out(block)
+        return
+    longest = max((len(run) for run in re.findall(r"`+", block)), default=0)
+    fence = "`" * max(3, longest + 1)
+    env.out(f"{fence}text")
+    env.out(block)
+    env.out(fence)
+
+
 def _confirm_step(env, args, step, interactive, candidate=None, issue=None):
     """Preview, then ask (terminal) or exit 3; None when the step was performed."""
     block, digest = _preview(env, step, candidate, issue)
     _announce(env, step)
-    env.out(block)
+    _show_block(env, block)
     if not interactive:
         env.out("To do it, run:")
         env.out(_confirm_command(env, step, digest, issue, args.issue is not None))
@@ -762,7 +778,7 @@ def _list_candidates(env, step, candidates):
         number = str(candidate["number"])
         block, digest = _preview(env, step, candidate, number)
         env.out("")
-        env.out(block)
+        _show_block(env, block)
         env.out("To do it, run:")
         env.out(_confirm_command(env, step, digest, number, named=True))
         _show_confirm(env, step, digest, number)
@@ -2037,6 +2053,9 @@ def build_parser(prog="bootstrap.py start"):
                      allow_abbrev=False)  # `--guide` must never mean `--guided`
     parser.add_argument("--no-input", action="store_true",
                         help="never prompt, even in a terminal; stop with exit 3 to confirm")
+    parser.add_argument("--report-exit", action="store_true",
+                        help="exit 0 and print `exit <n>` as the last line of stdout, where <n> "
+                             "is the code start would have exited with")
     parser.add_argument("--confirm", metavar="STEP_ID@DIGEST",
                         help="perform that step, using the value of a preview's confirm: line")
     parser.add_argument("--issue", type=display_text.int_argument, metavar="N",
@@ -2071,14 +2090,29 @@ def parse_arguments(argv):
 def run_cli(env, argv):
     """Parse `argv` and run `start`: 0, 1, 2, 3, 4 or 130 (interrupted)."""
     try:
-        return run_start(env, parse_arguments(argv))
-    except ValueError as error:
-        text = f"bootstrap start failed: {error}"
-        env.err(_printable(text) if isinstance(error, UsageError) else _shown(text))
+        args = parse_arguments(argv)
+    except UsageError as error:  # `--report-exit` was not parsed: no `exit` line
+        env.err(_printable(f"bootstrap start failed: {error}"))
         return _guided_end(env, EXIT_ERROR) if "--guided" in argv else EXIT_ERROR
+    env.args = args  # `_report_exit` reads it, whatever happens next
+    try:
+        code = run_start(env, args)
+    except ValueError as error:
+        env.err(_shown(f"bootstrap start failed: {error}"))
+        code = _guided_end(env, EXIT_ERROR) if "--guided" in argv else EXIT_ERROR
     except KeyboardInterrupt:
         env.err("Interrupted.")
-        return EXIT_INTERRUPTED
+        code = EXIT_INTERRUPTED
+    return _report_exit(env, code)
+
+
+def _report_exit(env, code):
+    """With `--report-exit`: `exit <n>` as the last line of stdout, after stderr, and exit 0."""
+    if not getattr(env.args, "report_exit", False):
+        return code
+    sys.stderr.flush()
+    env.out(f"exit {code}")
+    return EXIT_OK
 
 
 def _no_runner(argv, cwd=None):
@@ -2102,6 +2136,10 @@ def main(argv=None, *, root, run=None, remote_default=None, is_tty=None, prompt=
     given = sys.argv[1:] if argv is None else argv
     try:
         return run_cli(env, given)
+    except KeyboardInterrupt:  # outside run_cli's own handler
+        env.err("Interrupted.")
+        return _report_exit(env, EXIT_INTERRUPTED)
     except Exception as error:  # the contract: a message on stderr, never a traceback
         env.err(_shown(f"bootstrap start failed: {error}"))
-        return _guided_end(env, EXIT_ERROR) if "--guided" in given else EXIT_ERROR
+        code = _guided_end(env, EXIT_ERROR) if "--guided" in given else EXIT_ERROR
+        return _report_exit(env, code)

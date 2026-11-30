@@ -3,11 +3,15 @@
 Shared by `test_bootstrap_guide_skill.py`, `test_bootstrap_guide_safety.py` and
 `test_roadmap_write_skill.py`: the heading, code-span, code-block and link patterns, GitHub's
 heading anchors, section lookup, relative-link checking, whitespace-insensitive comparison and
-`remove_phrase` for the guard tests. Nothing here depends on `bootstrap.py` or the docs. The name
-does not start with `test_`, so test discovery does not collect it.
+`remove_phrase` for the guard tests, `rule_text`, which reads a rule from the file of a rule -> file
+map, and `skill_text`, the core and every reference file. The functions are generic and depend on
+neither `bootstrap.py` nor the docs; the `bootstrap-guide` data is `BOOTSTRAP_GUIDE_REFERENCES` and
+`BOOTSTRAP_GUIDE_RULE_FILES` at the end. The name does not start with `test_`, so test discovery
+does not collect it.
 """
 
 import re
+from pathlib import Path
 
 CODE_SPAN = re.compile(r"`([^`\n]+)`")
 FENCE = re.compile(r"^```[^\n]*\n.*?^```[ \t]*$", re.S | re.M)
@@ -62,7 +66,8 @@ def check_links(text, skill_path):
                 errors.append(f"link target does not exist from the skill: {link}")
                 continue
         if anchor and path.suffix == ".md":
-            headings = doc_anchors(prose if path == skill_path else path.read_text())
+            body = prose if path == skill_path else path.read_text(encoding="utf-8")
+            headings = doc_anchors(body)
             if anchor not in headings:
                 errors.append(f"no heading for the anchor in link: {link}")
     return errors
@@ -78,3 +83,42 @@ def remove_phrase(text, phrase):
     broken = re.sub(pattern, "x", text)
     assert broken != text, f"phrase not found: {phrase!r}"
     return broken
+
+
+def rule_text(skill_dir, rule_files, rule):
+    """The text of the file of a skill's directory in which `rule_files` says the rule is stated."""
+    return (Path(skill_dir) / rule_files[rule]).read_text(encoding="utf-8")
+
+
+def skill_text(skill_dir):
+    """The core `SKILL.md` and every `references/*.md` file, for the checks that apply to the
+    whole skill."""
+    skill_dir = Path(skill_dir)
+    files = [skill_dir / "SKILL.md", *sorted((skill_dir / "references").glob("*.md"))]
+    return "\n".join(path.read_text(encoding="utf-8") for path in files)
+
+
+# The reference files of the `bootstrap-guide` skill (research D11), in `references/<name>.md`.
+BOOTSTRAP_GUIDE_REFERENCES = (
+    "decisions", "bootstrap-review", "board", "leaked-token", "completion", "coding-agents",
+)
+
+# The rule -> file map of the `bootstrap-guide` skill (research D11): the file, relative to the
+# skill's directory, that states each guarded rule. The keys are those of `SKILL_RULES` in
+# `test_bootstrap_guide_safety.py`.
+BOOTSTRAP_GUIDE_RULE_FILES = {
+    "rules-in-either-mode": "SKILL.md",
+    "facts": "SKILL.md",
+    "session-start": "SKILL.md",
+    "loop": "SKILL.md",
+    "coding-agents": "references/coding-agents.md",
+    "board-settings": "references/board.md",
+    "board-token": "references/board.md",
+    "leaked-token": "references/leaked-token.md",
+    "acting-on-a-step": "SKILL.md",
+    "bootstrap-review": "references/bootstrap-review.md",
+    "showing-commands": "SKILL.md",
+    "decisions": "references/decisions.md",
+    "formatting": "SKILL.md",
+    "completion": "references/completion.md",
+}

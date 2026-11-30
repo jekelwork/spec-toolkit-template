@@ -1028,6 +1028,168 @@ class CheckJsonTest(unittest.TestCase):
         self.assertEqual(test_bootstrap_check.snapshot(self.root), before)
 
 
+class ReportExitTest(unittest.TestCase):
+    """FR-013, research D10 item 1: `--report-exit` on `check`, `check --json` and `github`."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def run_main(self, argv, **patches):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for target, replacement in patches.items():
+                module, name = target.split("__")
+                stack.enter_context(mock.patch.object(
+                    {"steps": bootstrap_steps, "check": bootstrap_check,
+                     "github": bootstrap_github, "start": bootstrap_start}[module],
+                    name, replacement))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            code = bootstrap.main(argv, root=self.root, run=FakeRun(), is_tty=False)
+        self.out, self.err = out.getvalue(), err.getvalue()
+        return code
+
+    def test_json_exit_0_1_report_with_one_document_and_the_exit_line_on_stderr(self):
+        for result, state, expected in (("complete", "done", 0), ("incomplete", "todo", 1)):
+            with self.subTest(result=result):
+                code = self.run_main(
+                    ["check", "--json", "--report-exit"],
+                    steps__build_report=lambda *a, **k: report(result, state))
+                self.assertEqual(0, code)
+                self.assertEqual(result, json.loads(self.out)["result"])
+                self.assertEqual(f"exit {expected}", self.err.splitlines()[-1])
+
+    def test_json_exit_2_is_reported_with_empty_stdout(self):
+        def build(*args, **kwargs):
+            raise ValueError("boom")
+
+        code = self.run_main(["check", "--json", "--report-exit"], steps__build_report=build)
+        self.assertEqual(0, code)
+        self.assertEqual("", self.out)
+        self.assertIn("boom", self.err)
+        self.assertEqual("exit 2", self.err.splitlines()[-1])
+
+    def test_json_interrupted_is_reported_as_130_with_empty_stdout(self):
+        def build(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        code = self.run_main(["check", "--json", "--report-exit"], steps__build_report=build)
+        self.assertEqual(0, code)
+        self.assertEqual("", self.out)
+        self.assertEqual("exit 130", self.err.splitlines()[-1])
+
+    def test_human_check_reports_its_code_as_the_last_stdout_line(self):
+        for returned, raised in ((0, None), (1, None), (None, KeyboardInterrupt())):
+            def fake(*args, returned=returned, raised=raised, **kwargs):
+                print("some report")
+                if raised:
+                    raise raised
+                return returned
+
+            with self.subTest(returned=returned):
+                code = self.run_main(["check", "--report-exit"], check__run_check=fake)
+                self.assertEqual(0, code)
+                expected = 130 if raised else returned
+                self.assertEqual(["some report", f"exit {expected}"], self.out.splitlines())
+
+    def test_github_reports_0_1_2_and_130_as_the_last_stdout_line(self):
+        def fail(*args, **kwargs):
+            raise ValueError("bad context")
+
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        cases = ((lambda *a, **k: 0, 0), (lambda *a, **k: 1, 1), (fail, 2), (interrupt, 130))
+        for fake, expected in cases:
+            with self.subTest(expected=expected):
+                code = self.run_main(["github", "--check", "--report-exit"],
+                                     github__run_github=fake)
+                self.assertEqual(0, code)
+                self.assertEqual(f"exit {expected}", self.out.splitlines()[-1])
+                if expected == 2:
+                    self.assertIn("bad context", self.err)
+
+    def test_a_handled_error_prints_its_message_then_the_code_main_returns(self):
+        def fail(*args, **kwargs):
+            raise bootstrap.CommandError("gh broke")
+
+        for argv, stream, expected in ((["check", "--json"], "err", 2),
+                                       (["github"], "out", 2),
+                                       (["check"], "out", 1)):
+            patch = ({"steps__build_report": fail} if argv[-1] == "--json"
+                     else {"github__run_github": fail} if argv[0] == "github"
+                     else {"check__run_check": fail})
+            with self.subTest(argv=argv):
+                code = self.run_main([*argv, "--report-exit"], **patch)
+                self.assertEqual(0, code)
+                self.assertIn("gh broke", self.err)
+                shown = self.err if stream == "err" else self.out
+                self.assertEqual(f"exit {expected}", shown.splitlines()[-1])
+
+    def test_a_parser_usage_error_prints_usage_and_exits_2_without_an_exit_line(self):
+        for argv in (["check", "--report-exit", "--nope"], ["github", "--report-exit", "--nope"]):
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(argv=argv), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+                bootstrap.main(argv, root=self.root, run=FakeRun(), is_tty=False)
+            self.assertEqual(2, raised.exception.code)
+            self.assertIn("usage:", err.getvalue())
+            self.assertNotIn("exit ", out.getvalue() + err.getvalue())
+
+    def test_the_help_only_start_subparser_lists_the_option(self):
+        self.assertIn("--report-exit", bootstrap.build_parser().format_help())
+
+    def test_start_reports_exit_for_an_error_and_an_interrupt_through_main(self):
+        for error, expected in ((RuntimeError("gh broke"), 2), (KeyboardInterrupt(), 130)):
+            with self.subTest(error=type(error).__name__):
+                code = self.run_main(["start", "--no-input", "--report-exit"],
+                                     steps__build_report=mock.Mock(side_effect=error))
+                self.assertEqual(0, code)
+                self.assertEqual(f"exit {expected}", self.out.splitlines()[-1])
+                self.assertEqual(1, self.out.count("exit "))
+                self.assertNotEqual("", self.err)
+
+    def test_an_init_flag_value_that_looks_like_the_option_does_not_report_exit(self):
+        code = self.run_main(["start", "--no-input", "--description=--report-exit"],
+                             steps__build_report=mock.Mock(side_effect=RuntimeError("boom")))
+        self.assertIn("boom", self.err)
+        self.assertNotIn("exit ", self.out)
+        self.assertEqual(2, code)
+
+    def test_without_the_option_nothing_changes(self):
+        code = self.run_main(["check", "--json"],
+                             steps__build_report=lambda *a, **k: report("incomplete", "todo"))
+        self.assertEqual(1, code)
+        self.assertNotIn("exit ", self.err)
+        code = self.run_main(["github"], github__run_github=lambda *a, **k: 1)
+        self.assertEqual(1, code)
+        self.assertNotIn("exit ", self.out)
+
+
+class ReportExitDocumentedTest(unittest.TestCase):
+    """docs/bootstrap.md documents `--report-exit` for every command that accepts it."""
+
+    DOC = Path(__file__).resolve().parent.parent / "docs" / "bootstrap.md"
+    README = Path(__file__).resolve().parent / "README.md"
+
+    def test_the_guide_documents_the_option_for_check_start_and_github(self):
+        text = self.DOC.read_text()
+        for command in ("check --json --report-exit", "check --report-exit",
+                        "start --no-input --report-exit", "github --report-exit"):
+            self.assertIn(f"`python3 scripts/bootstrap.py {command}`", text, command)
+
+    def test_the_guide_says_where_the_exit_line_goes_and_when_there_is_none(self):
+        text = " ".join(self.DOC.read_text().split())
+        for phrase in ("last line of stderr", "last line of stdout", "usage error",
+                       "separate terminal"):
+            self.assertIn(phrase, text, phrase)
+
+    def test_the_script_readme_lists_the_option(self):
+        self.assertIn("--report-exit", self.README.read_text())
+
+
 class HumanCommandsUnchangedTest(test_bootstrap_check.CheckTestCase):
     """FR-014, research D1: check, init and github keep their output and exit codes."""
 
