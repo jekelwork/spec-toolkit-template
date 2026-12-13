@@ -18,13 +18,34 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: git fetch --no-tags --depth=1 origin "$BASE_REF"
-      - name: Fail when a new tasks.md shares a PR with spec.md or plan.md, or its plan is not merged
+      - name: List the pull request files
+        id: files
         env:
-          BASE_REF: ${{ github.base_ref }}
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate \
-            --jq '.[] | "\(.status)\t\(.filename)"' \
-            | python3 scripts/check_spec_pr_phases.py pr-files --base-ref "origin/$BASE_REF"
+            --jq '.[] | "\(.status)\t\(.filename)"' > "$RUNNER_TEMP/pr-files.txt"
+      - name: Fail when a new tasks.md shares a PR with spec.md or plan.md, or its plan is not merged
+        if: ${{ !cancelled() && steps.files.outcome == 'success' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: python3 scripts/check_spec_pr_phases.py pr-files --base-ref "origin/$BASE_REF" < "$RUNNER_TEMP/pr-files.txt"
+      - name: Fail when an added plan.md has a spec.md without a Clarifications section
+        if: ${{ !cancelled() && steps.files.outcome == 'success' }}
+        run: python3 scripts/check_spec_pr_phases.py clarify-recorded < "$RUNNER_TEMP/pr-files.txt"
+      - name: Fail when a plan.md lacks a well formed Blast radius section
+        if: ${{ !cancelled() && steps.files.outcome == 'success' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/check_spec_pr_phases.py blast-radius-section --base-ref "origin/$BASE_REF" < "$RUNNER_TEMP/pr-files.txt"
+      - name: Fail when an implementation task comes before its test task in a changed tasks.md
+        if: ${{ !cancelled() && steps.files.outcome == 'success' }}
+        run: |
+          mapfile -t files < <(awk -F'\t' '$1 != "removed" && $2 ~ /^specs\/[^\/]+\/tasks\.md$/ { print $2 }' "$RUNNER_TEMP/pr-files.txt")
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No tasks.md changed."
+            exit 0
+          fi
+          python3 scripts/check_tasks_order.py "${files[@]}"

@@ -6,6 +6,7 @@ provides a fixture ROADMAP.md with a made-up roadmap ID, so the tests never depe
 repository data.
 """
 
+import base64
 import json
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
+from urllib.parse import unquote
 
 OWNER, REPO = "o", "r"
 API = f"repos/{OWNER}/{REPO}"
@@ -50,6 +52,8 @@ def is_mutating(args):
         return query[len("query="):].lstrip().startswith("mutation")
     if args[:1] == ["issue"]:
         return args[1] in {"create", "edit", "close", "reopen", "develop", "delete", "comment"}
+    if args[:1] == ["repo"]:
+        return args[1] != "view"
     if args[:1] == ["project"]:
         return args[1] not in {"view", "field-list", "list", "item-list"}
     return True
@@ -71,12 +75,35 @@ class FakeGitHub:
         self.blockers = {}
         self.project_items = {}
         self.pull_requests = {}
+        # Check runs by commit SHA: [{"name", "status", "conclusion"}].
+        self.check_runs = {}
         self.branches = []
         self.calls = []
         self.fail_on = None
+        # When set, called with the arguments of every call before it is answered, so a test can
+        # change the state between two reads (an edit made by someone else in the meantime).
+        self.before_call = None
+        # When set, every call fails like a `gh` that is not logged in.
+        self.unauthenticated = False
+        # Branches linked to an issue (GraphQL `linkedBranches`): issue number -> branch names.
+        self.linked_branches = {}
+        # When set, called as (issue number, base, branch name) by `gh issue develop`, so a test
+        # can create the branch in its own Git remote.
+        self.on_develop = None
+        # Role by login for `collaborators/<login>/permission` (admin, maintain, write, triage or
+        # read; a login not listed is not a collaborator and answers read, like a public
+        # repository does), and the host of the repository URL `gh repo view --json url` answers.
+        self.permissions = {}
+        self.host = "github.com"
+        # Files the contents API serves: (branch, path) -> text. Anything else answers 404.
+        self.files = {}
+        # Raw contents API answers by (branch, path), for responses that are not a plain file.
+        self.contents_payloads = {}
         # Forces the items per page of every listing when set (tests lower it to span pages).
         # Left None, the size follows the request's `per_page` like GitHub: 30 by default, max 100.
         self.page_size = None
+        # Remaining requests per `gh api rate_limit` resource (`core`, `graphql`).
+        self.rate_limit = {"core": 5000, "graphql": 5000}
         self.project_owner = project_owner
         self.project_number = project_number
         self.project_owner_kind = project_owner_kind
@@ -102,7 +129,7 @@ class FakeGitHub:
             "id": number * 1000,
             "node_id": f"I_{number}",
             "title": title,
-            "body": body,
+            "body": body,  # None is an issue without a description (JSON null)
             "state": state,
             "state_reason": state_reason,
             "assignees": list(assignees),
@@ -118,15 +145,29 @@ class FakeGitHub:
             self.project_items[number] = {"id": f"PVTI_{number}", "status": status, "order": None}
         return self.issues[number]
 
+    def add_comment(self, number, body, author_association="OWNER", login="reviewer",
+                    created_at="2026-01-01T00:00:00Z"):
+        """A comment with its author and time, as the comments API returns it."""
+        self.comments.setdefault(number, []).append(
+            {"body": body, "author_association": author_association,
+             "user": {"login": login}, "created_at": created_at})
+
     def add_pull_request(self, number, title, body="", head_ref="topic", head_repo=None,
-                         author_association="OWNER", author="tester"):
+                         author_association="OWNER", author="tester", head_sha=None, files=(),
+                         changed_files=None, base_ref="main"):
+        """A pull request. `files` are the entries `pulls/<n>/files` lists (`filename`, `status`,
+        `patch`, ...); `changed_files` is what `pulls/<n>` says (default: how many `files`)."""
         self.pull_requests[number] = {
             "number": number,
             "title": title,
             "body": body,
-            "head": {"ref": head_ref, "repo": {"full_name": head_repo or f"{OWNER}/{REPO}"}},
+            "head": {"ref": head_ref, "repo": {"full_name": head_repo or f"{OWNER}/{REPO}"},
+                     "sha": head_sha or f"{number:040x}"},
             "author_association": author_association,
             "user": {"login": author},
+            "files": list(files),
+            "changed_files": changed_files,
+            "base_ref": base_ref,
         }
 
     @staticmethod
@@ -176,6 +217,12 @@ class FakeGitHub:
     # -- gh entry point ------------------------------------------------------------
     def __call__(self, *args, check=True):
         self.calls.append(tuple(args))
+        if self.before_call:
+            self.before_call(args)
+        if self.unauthenticated:
+            # Like gh: exit 4 and no "gh:" prefix.
+            return self._result(4, stderr="To get started with GitHub CLI, please run:  "
+                                          "gh auth login", check=check, args=args)
         if self.fail_on and self.fail_on(args):
             return self._result(1, stderr="simulated failure", check=check, args=args)
         self._check = check
@@ -196,6 +243,12 @@ class FakeGitHub:
             return max(1, min(int(match.group(1)), 100))
         return 30
 
+    def _requested_page(self, args):
+        """The `page=N` of the endpoint, or None."""
+        path = next((arg for arg in args[1:] if arg.startswith("repos/")), "")
+        match = re.search(r"[?&]page=(\d+)", path)
+        return int(match.group(1)) if match else None
+
     def _emit(self, args, data, listing=False):
         """Print `data` like `gh api` does, running a `--jq` filter through the real jq.
 
@@ -214,12 +267,17 @@ class FakeGitHub:
             raise AssertionError(
                 f"gh: the `--slurp` option is not supported with `--jq` or `--template`: {args}")
         size = self._request_page_size(args) if listing else None
-        if listing and not paginate:
+        # A request for one page (`page=N` in the endpoint) is not a truncated listing: it asks
+        # for that page.
+        page = self._requested_page(args) if listing and not paginate else None
+        if listing and not paginate and page is None:
             raise AssertionError(
                 f"Listing read without `--paginate` (GitHub returns one page of at most "
                 f"{size} items): {args}")
         if listing:
             pages = [data[start:start + size] for start in range(0, len(data), size)] or [[]]
+            if page is not None:
+                pages = [pages[page - 1] if page <= len(pages) else []]
         else:
             pages = [data]
         documents = [pages] if "--slurp" in args else pages
@@ -257,12 +315,22 @@ class FakeGitHub:
         for index, arg in enumerate(args):
             if arg in ("-f", "-F"):
                 key, _, value = args[index + 1].partition("=")
-                fields[key] = typed(value) if arg == "-F" else value
+                if arg == "-F" and value.startswith("@"):  # gh reads the file as a string
+                    fields[key] = Path(value[1:]).read_bytes().decode("utf-8")
+                else:
+                    fields[key] = typed(value) if arg == "-F" else value
         return fields
 
     def _dispatch(self, args):
         if args[0] == "api":
             return self._api(args)
+        if args[:2] == ["repo", "view"]:
+            # Only the two full forms the scripts use; a dropped flag fails the call.
+            if args[2:] == ["--json", "url", "--jq", ".url"]:
+                return self._result(stdout=f"https://{self.host}/{OWNER}/{REPO}\n")
+            if args[2:] == ["--json", "nameWithOwner", "--jq", ".nameWithOwner"]:
+                return self._result(stdout=f"{OWNER}/{REPO}\n")
+            raise AssertionError(f"Unexpected gh repo view call: {args}")
         if args[:2] == ["issue", "create"]:
             number = max(self.issues, default=0) + 1
             body = Path(self._option(args, "--body-file")).read_text(encoding="utf-8")
@@ -282,6 +350,13 @@ class FakeGitHub:
                     issue["labels"].remove(name)
                     issue["label"] = issue["labels"][0] if issue["labels"] else None
             return self._result(stdout="")
+        if args[:2] == ["issue", "develop"]:
+            number, name = int(args[2]), self._option(args, "--name")
+            self.linked_branches.setdefault(number, []).append(name)
+            self.branches.append(name)
+            if self.on_develop:
+                self.on_develop(number, self._option(args, "--base"), name)
+            return self._result(stdout=f"github.com/{OWNER}/{REPO}/tree/{name}\n")
         if args[:2] == ["issue", "reopen"]:
             issue = self.issues[int(args[2])]
             issue["state"] = "open"
@@ -319,12 +394,40 @@ class FakeGitHub:
 
     def _api(self, args):
         method = self._option(args, "-X") or "GET"
-        path = next(arg for arg in args[1:] if arg.startswith(("repos/", "user", "graphql")))
+        path = next(arg for arg in args[1:]
+                    if arg.startswith(("repos/", "user", "graphql", "rate_limit")))
         fields = self._fields(args)
         if path == "user":
             return self._emit(args, {"login": self.login})
+        if path == "rate_limit":
+            resources = {name: {"limit": 5000, "remaining": remaining, "used": 5000 - remaining}
+                         for name, remaining in self.rate_limit.items()}
+            return self._emit(args, {"resources": resources})
         if path == "graphql":
             query = fields.get("query", "")
+            # `-f` always sends a string and `-F` a number for digits, so an `Int!` variable
+            # given with `-f` is refused, as GitHub does.
+            for name, value in fields.items():
+                if f"${name}: Int!" in query and not isinstance(value, int):
+                    body = {"errors": [{"message": f"Variable ${name} of type Int! was provided "
+                                                   "invalid value"}]}
+                    return self._result(1, stdout=json.dumps(body),
+                                        stderr=f"gh: Variable ${name} of type Int! was provided "
+                                               "invalid value", check=self._check, args=args)
+            repository = "repository(owner:" in query
+            if repository and "owner" in fields and (fields["owner"], fields.get(
+                    "name", fields.get("repo"))) != (OWNER, REPO):
+                message = (f"Could not resolve to a Repository with the name "
+                           f"'{fields['owner']}/{fields.get('name', fields.get('repo'))}'.")
+                body = {"data": {"repository": None},
+                        "errors": [{"type": "NOT_FOUND", "path": ["repository"],
+                                    "message": message}]}
+                return self._result(1, stdout=json.dumps(body), stderr=f"gh: {message}",
+                                    check=self._check, args=args)
+            if "lastEditedAt" in query:
+                edited = self.issues[int(fields["number"])].get("last_edited_at")
+                issue = {"lastEditedAt": edited}
+                return self._result(stdout=json.dumps({"data": {"repository": {"issue": issue}}}))
             if "addProjectV2ItemById" in query:
                 assert fields["projectId"] == "PVT_project"
                 number = int(fields["contentId"].rsplit("_", 1)[1])
@@ -355,6 +458,12 @@ class FakeGitHub:
                     {"data": {"deleteProjectV2Item": {"deletedItemId": item_id}}}))
             if "projectV2(number" in query:
                 return self._project_lookup(query, fields)
+            if "linkedBranches" in query:
+                names = self.linked_branches.get(int(fields["number"]), [])
+                # A branch that was deleted shows up as a node with no `ref` (name None).
+                nodes = [{"ref": {"name": name} if name else None} for name in names]
+                issue = {"linkedBranches": {"nodes": nodes}}
+                return self._result(stdout=json.dumps({"data": {"repository": {"issue": issue}}}))
             if "issue(number: $number) { id }" in query:
                 number = int(fields["number"])
                 if number not in self.issues:
@@ -412,17 +521,77 @@ class FakeGitHub:
         if re.match(rf"{API}/branches\?", path):
             branches = [{"name": name} for name in self.branches]
             return self._emit(args, branches, listing=True)
+        runs = re.match(rf"{API}/commits/([^/]+)/check-runs\?", path)
+        if runs:
+            return self._emit(args, {"check_runs": self.check_runs.get(runs.group(1), [])})
         if re.match(rf"{API}/pulls\?state=open", path):
+            head = re.search(r"[?&]head=([^&]+)", path)
+            wanted = unquote(head.group(1)).split(":", 1)[-1] if head else None
             pulls = [{key: pr[key] for key in ("number", "title", "body", "head",
                                                "author_association", "user")}
-                     for pr in self.pull_requests.values()]
+                     for pr in self.pull_requests.values()
+                     if wanted is None or pr["head"]["ref"] == wanted]
+            if "sort=updated" in path and "direction=desc" in path:
+                pulls.sort(key=lambda pull: pull["number"], reverse=True)  # stands in for "most recently updated first"
             return self._emit(args, pulls, listing=True)
-        if path.startswith(f"{API}/issues?state=all"):
+        pull = re.match(rf"{API}/pulls/(\d+)(/files)?(\?.*)?$", path)
+        if pull and method == "GET":
+            pr = self.pull_requests.get(int(pull.group(1)))
+            if pr is None:
+                return self._result(1, stderr="gh: Not Found (HTTP 404)", args=args,
+                                    check=self._check)
+            if pull.group(2):
+                return self._emit(args, pr["files"], listing=True)
+            changed = pr["changed_files"] if pr["changed_files"] is not None else len(pr["files"])
+            # `comments` counts the issue comments; a test can override it with a `comments` key.
+            counted = len([c for c in self.comments.get(pr["number"], []) if c is not None])
+            return self._emit(args, {"number": pr["number"], "title": pr["title"],
+                                     "comments": pr.get("comments", counted),
+                                     "body": pr["body"], "state": "open", "head": pr["head"],
+                                     "base": {"ref": pr.get("base_ref", "main")},
+                                     "user": pr["user"],
+                                     "author_association": pr["author_association"],
+                                     "changed_files": changed})
+        contents = re.match(rf"{API}/contents/(.+)\?ref=(.+)$", path)
+        if contents:
+            key = (unquote(contents.group(2)), unquote(contents.group(1)))
+            if key in self.contents_payloads:
+                return self._emit(args, self.contents_payloads[key])
+            text = self.files.get(key)
+            if text is None:
+                return self._result(1, stderr="gh: Not Found (HTTP 404)", args=args,
+                                    check=self._check)
+            encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+            return self._emit(args, {"type": "file", "encoding": "base64", "content": encoded})
+        if path.startswith((f"{API}/issues?state=all", f"{API}/issues?state=open")):
             # The real endpoint lists pull requests too, marked by a `pull_request` key.
-            listing = [self.raw_issue(issue) for issue in self.issues.values()]
+            only_open = path.startswith(f"{API}/issues?state=open")
+            listing = [self.raw_issue(issue) for issue in self.issues.values()
+                       if issue["state"] == "open" or not only_open]
             listing += [self.raw_pull_request(pr) for pr in self.pull_requests.values()]
             listing.sort(key=lambda item: item["number"])
             return self._emit(args, listing, listing=True)
+        permission = re.match(rf"{API}/collaborators/([^/]+)/permission$", path)
+        if permission:
+            role = self.permissions.get(permission.group(1), "read")
+            # `permission` is the legacy four-level value; `role_name` is the role itself.
+            legacy = {"maintain": "write", "triage": "read"}.get(role, role)
+            return self._emit(args, {"permission": legacy, "role_name": role})
+        comment_path = re.match(rf"{API}/issues/comments/(\d+)$", path)
+        if comment_path and method in ("PATCH", "DELETE"):
+            number, index = divmod(int(comment_path.group(1)), 1000)
+            comments = self.comments.get(number, [])
+            if not 1 <= index <= len(comments) or comments[index - 1] is None:
+                return self._result(1, stderr="gh: Not Found (HTTP 404)", args=args,
+                                    check=self._check)
+            if method == "DELETE":
+                comments[index - 1] = None
+                return self._result(stdout="")
+            comment = comments[index - 1]
+            if not isinstance(comment, dict):
+                comment = comments[index - 1] = {"body": comment}
+            comment["body"] = fields["body"]
+            return self._emit(args, {"id": int(comment_path.group(1)), "body": fields["body"]})
         match = re.match(rf"{API}/issues/(\d+)(/.*)?$", path)
         if not match:
             return None
@@ -433,7 +602,10 @@ class FakeGitHub:
         if rest == "/parent":
             if number in self.parents:
                 return self._emit(args, self.raw_issue(self.issues[self.parents[number]]))
-            return self._result(1, stderr="gh: Not Found (HTTP 404)", check=False)
+            # Like gh: the message on stderr, the error body on stdout.
+            return self._result(1, stdout=json.dumps({"message": "No parent issue found",
+                                                      "status": "404"}),
+                                stderr="gh: No parent issue found (HTTP 404)", check=False)
         if rest == "/sub_issues" and method == "POST":
             child = self.by_id(fields["sub_issue_id"])
             if child["number"] in self.parents and fields.get("replace_parent") is not True:
@@ -455,13 +627,22 @@ class FakeGitHub:
             self.blockers.get(number, set()).discard(self.by_id(rest.rsplit("/", 1)[1])["number"])
             return self._result(stdout="")
         if rest.startswith("/comments") and method == "GET":
-            comments = [{"id": index + 1, "body": body}
-                        for index, body in enumerate(self.comments.get(number, []))]
+            # A deleted comment leaves a None, so the ids of the others stay the same.
+            comments = [{"id": number * 1000 + index + 1,
+                         **(comment if isinstance(comment, dict) else {"body": comment})}
+                        for index, comment in enumerate(self.comments.get(number, []))
+                        if comment is not None]
             return self._emit(args, comments, listing=True)
         if rest == "/comments" and method == "POST":
-            self.comments.setdefault(number, []).append(fields["body"])
-            return self._emit(args, {"id": len(self.comments[number]), "body": fields["body"]})
+            self.add_comment(number, fields["body"], login=self.login)
+            return self._emit(args, {"id": number * 1000 + len(self.comments[number]),
+                                     "body": fields["body"]})
         if rest == "" and method == "GET":
+            if number not in self.issues and number in self.pull_requests:
+                return self._emit(args, self.raw_pull_request(self.pull_requests[number]))
+            if number not in self.issues:
+                return self._result(1, stderr="gh: Not Found (HTTP 404)", args=args,
+                                    check=self._check)
             return self._emit(args, self.raw_issue(self.issues[number]))
         if rest == "" and method == "PATCH":
             issue = self.issues[number]

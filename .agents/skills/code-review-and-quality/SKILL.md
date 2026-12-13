@@ -192,6 +192,8 @@ This prevents authors from treating all feedback as mandatory and wasting time o
 
 **Lead with what matters.** Order findings by leverage: correctness and security first, then structural regressions and missed simplifications, then everything else. Don't bury a real issue under cosmetic nits — a few high-conviction comments beat a long list. If you have one structural problem and ten nits, the structural problem *is* the review.
 
+**Findings that bear on security.** When the review is posted where others can read it (pull request comments, issue comments), hold back findings that bear on security and report them only to the caller. They stay out of issues and pull requests until their fix is merged on `main`. When unsure whether a finding bears on security, treat it as one.
+
 **Re-reviewing a revised diff.** When the caller gives you the earlier findings and asks for a re-review, scope it: confirm each earlier finding is resolved, then review only the lines changed since the last round for regressions. Raise a new Required or Critical finding anywhere you see one, but don't open fresh Optional or Nit items on code you already approved. If the previous round approved and the fixes are clean, say so and stop — the review loop ends when no Critical or Required findings remain.
 
 ### Step 5: Verify the Verification
@@ -345,6 +347,10 @@ For triaging `npm audit` findings and supply-chain risk (typosquatting, compromi
 - [ ] Tests pass
 - [ ] Build succeeds
 - [ ] Manual verification done (if applicable)
+
+### Merge danger
+- [ ] Door: one-way or two-way, your own call on the diff (see `docs/review-and-approvals.md#merge-danger`); say if it differs from the PR body's. A door call that bears on security is held back like a security finding.
+- [ ] Blast radius: what breaks if this is wrong
 
 ### Verdict
 - [ ] **Approve** — Ready to merge

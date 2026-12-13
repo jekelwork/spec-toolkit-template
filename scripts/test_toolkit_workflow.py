@@ -13,9 +13,6 @@ WORKFLOW = Path(__file__).resolve().parent.parent / ".github/workflows/toolkit.y
 OLD_EXPORT_STEP_NAME = "Check the toolkit export manifest classifies every tracked file"
 
 
-ROADMAP_STEP_NAME = "Check the roadmap format once the repository is initialized"
-
-
 def step_script(name, workflow=WORKFLOW):
     """Return the `run` script of a step (plain text extraction, no YAML parser).
 
@@ -132,158 +129,32 @@ class BoardActionUseTest(unittest.TestCase):
                 self.assertRegex(step, r"(?m)^      shell: bash$")
 
 
-class ToolkitWorkflowRoadmapStepTest(unittest.TestCase):
-    def run_step(self, state_script, roadmap_exit=0):
-        """Run the step under `bash -e` with stubbed project_context.py and check_roadmap.py."""
-        with tempfile.TemporaryDirectory() as directory:
-            scripts = Path(directory) / "scripts"
-            scripts.mkdir()
-            (scripts / "project_context.py").write_text(state_script, encoding="utf-8")
-            (scripts / "check_roadmap.py").write_text(
-                f'import sys\nprint("ROADMAP CHECK RAN")\nsys.exit({roadmap_exit})\n',
-                encoding="utf-8",
-            )
-            return subprocess.run(
-                ["bash", "-e", "-c", step_script(ROADMAP_STEP_NAME)],
-                cwd=directory,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+class RepositoryToolsJobTest(unittest.TestCase):
+    """The job runs `repository_checks.py`, which holds the command list (the step tests of the
+    roadmap, context and template checks live in `test_repository_checks.py`)."""
 
-    def test_the_check_runs_once_initialized(self):
-        result = self.run_step('print("initialized")\n')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("ROADMAP CHECK RAN", result.stdout)
-        self.assertNotIn("::notice::", result.stdout)
-
-    def test_a_failing_check_fails_the_step_once_initialized(self):
-        result = self.run_step('print("initialized")\n', roadmap_exit=1)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ROADMAP CHECK RAN", result.stdout)
-
-    def test_the_check_is_skipped_with_a_notice_before_bootstrap(self):
-        result = self.run_step('print("uninitialized")\n', roadmap_exit=1)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("ROADMAP CHECK RAN", result.stdout)
-        self.assertIn("::notice::", result.stdout)
-        self.assertIn("docs/bootstrap.md", result.stdout)
-
-    def test_a_failing_state_query_fails_the_step(self):
-        result = self.run_step('import sys\nsys.exit(1)\n')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("ROADMAP CHECK RAN", result.stdout)
-        self.assertNotIn("::notice::", result.stdout)
-
-    def test_unexpected_output_fails_the_step(self):
-        for output in ("INITIALIZED", "initialized ", "noise\ninitialized", "", "yes"):
-            with self.subTest(output=output):
-                result = self.run_step(f"print({output!r})\n")
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("::error::", result.stdout)
-                self.assertNotIn("ROADMAP CHECK RAN", result.stdout)
-
-
-CONTEXT_STEP_NAME = "Validate the project context once the repository is initialized"
-
-
-class ToolkitWorkflowContextStepTest(unittest.TestCase):
-    def run_step(self, state, context_exit=0):
-        """Run the step under `bash -e` with a stubbed project_context.py."""
-        stub = (
-            "import sys\n"
-            f'if "--bootstrap-state" in sys.argv:\n    print({state!r})\n    sys.exit(0)\n'
-            f'print("CONTEXT VALIDATED")\n'
-            f'print("STUB CONTEXT ERROR", file=sys.stderr)\nsys.exit({context_exit})\n'
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            scripts = Path(directory) / "scripts"
-            scripts.mkdir()
-            (scripts / "project_context.py").write_text(stub, encoding="utf-8")
-            return subprocess.run(
-                ["bash", "-e", "-c", step_script(CONTEXT_STEP_NAME)],
-                cwd=directory, capture_output=True, text=True, check=False,
-            )
-
-    def test_the_context_is_validated_once_initialized(self):
-        result = self.run_step("initialized")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("CONTEXT VALIDATED", result.stdout)
-
-    def test_an_invalid_context_fails_the_step_once_initialized(self):
-        result = self.run_step("initialized", context_exit=1)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("STUB CONTEXT ERROR", result.stderr)
-        self.assertNotIn("CONTEXT VALIDATED", result.stdout)
-
-    def test_the_step_is_skipped_in_the_uninitialized_template(self):
-        result = self.run_step("uninitialized", context_exit=1)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("STUB CONTEXT ERROR", result.stderr)
-        self.assertIn("::notice::", result.stdout)
-
-    def test_unexpected_state_output_fails_the_step(self):
-        result = self.run_step("INITIALIZED")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("::error::", result.stdout)
-        self.assertNotIn("CONTEXT VALIDATED", result.stdout)
-
-
-TEMPLATE_STEP_NAME = "Keep the template uninitialized"
-
-
-class TemplateStaysUninitializedStepTest(unittest.TestCase):
-    """The template repository must never ship project files; repositories created from it skip this."""
-
-    def run_step(self, state_script):
-        with tempfile.TemporaryDirectory() as directory:
-            scripts = Path(directory) / "scripts"
-            scripts.mkdir()
-            (scripts / "project_context.py").write_text(state_script, encoding="utf-8")
-            return subprocess.run(
-                ["bash", "-e", "-c", step_script(TEMPLATE_STEP_NAME)],
-                cwd=directory,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-
-    def test_it_runs_only_in_a_repository_marked_as_a_template(self):
-        condition = step_condition("toolkit.yml", TEMPLATE_STEP_NAME)
-        self.assertEqual(condition, "github.event.repository.is_template")
-        self.assertTrue(evaluate(condition, {"github.event.repository.is_template": True}))
-        self.assertFalse(evaluate(condition, {"github.event.repository.is_template": False}))
-
-    def test_it_runs_before_the_roadmap_check(self):
+    def test_the_job_passes_template_only_for_a_template(self):
+        script = step_script("Run the repository checks")
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertLess(
-            text.index(f"- name: {TEMPLATE_STEP_NAME}\n"),
-            text.index(f"- name: {ROADMAP_STEP_NAME}\n"),
-        )
+        self.assertIn("IS_TEMPLATE: ${{ github.event.repository.is_template }}", text)
+        self.assertNotIn("${{", script)  # nothing is interpolated into the shell
+        with tempfile.TemporaryDirectory() as directory:
+            scripts = Path(directory) / "scripts"
+            scripts.mkdir()
+            (scripts / "repository_checks.py").write_text(
+                "import sys\nprint(' '.join(sys.argv[1:]))\n", encoding="utf-8")
+            for value, expected in (("true", "--template"), ("false", ""), ("", "")):
+                with self.subTest(is_template=value):
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", script], cwd=directory, capture_output=True,
+                        text=True, check=True, env={**os.environ, "IS_TEMPLATE": value})
+                    self.assertEqual(result.stdout.strip(), expected)
 
-    def test_an_uninitialized_template_passes(self):
-        result = self.run_step('print("uninitialized")\n')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("::error::", result.stdout)
-
-    def test_an_initialized_template_fails_and_names_the_files(self):
-        result = self.run_step('print("initialized")\n')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("::error::", result.stdout)
-        self.assertIn("must stay uninitialized", result.stdout)
-        for name in ("project-context.toml", "ROADMAP.md", "constitution", "specs/"):
-            self.assertIn(name, result.stdout)
-
-    def test_a_failing_state_query_fails_the_step(self):
-        result = self.run_step("import sys\nsys.exit(1)\n")
-        self.assertNotEqual(result.returncode, 0)
-
-    def test_unexpected_output_fails_the_step(self):
-        for output in ("UNINITIALIZED", "uninitialized ", "noise\nuninitialized", "", "yes"):
-            with self.subTest(output=output):
-                result = self.run_step(f"print({output!r})\n")
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("::error::", result.stdout)
+    def test_the_command_list_is_not_repeated_in_the_workflow(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        for command in ("unittest discover", "check-secrets.test.mjs", "check_roadmap.py",
+                        "--bootstrap-state", "agent_setup.py check"):
+            self.assertNotIn(command, text.replace("scripts/repository_checks.py", ""))
 
 
 WORKFLOWS = WORKFLOW.parent
@@ -412,6 +283,35 @@ class ProjectStatusTriggerTest(unittest.TestCase):
     def test_workflow_dispatch_runs_only_on_the_default_branch(self):
         self.assertTrue(self.runs(**{"github.event_name": "workflow_dispatch", "github.ref": "refs/heads/main"}))
         self.assertFalse(self.runs(**{"github.event_name": "workflow_dispatch", "github.ref": "refs/heads/feature"}))
+
+    def test_spec_plan_branch_pushes_trigger_the_sync(self):
+        head = workflow_text("sync-project-status.yml").split("jobs:\n")[0]
+        self.assertIn("branches: ['**-phase-**', '**-spec-**']", head)
+
+    def reconcile_step(self, branch):
+        """Run the Reconcile statuses step for a push; the status script is a stub."""
+        with tempfile.TemporaryDirectory() as directory:
+            scripts = Path(directory) / "scripts"
+            scripts.mkdir()
+            shutil.copy(Path(__file__).with_name("pr_conventions.py"), scripts)
+            (scripts / "sync-project-status.py").write_text(
+                "import sys\nprint('status', *sys.argv[1:])\n", encoding="utf-8"
+            )
+            return subprocess.run(
+                ["bash", "-e", "-c", step_script("Reconcile statuses", WORKFLOWS / "sync-project-status.yml")],
+                cwd=directory, capture_output=True, text=True, check=False,
+                env={
+                    "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:" + str(Path(sys.executable).parent),
+                    "EVENT_NAME": "push", "PUSH_REF_NAME": branch,
+                },
+            ).stdout
+
+    def test_spec_plan_and_phase_branches_reconcile_their_issue(self):
+        self.assertIn("status --issue 107 --apply", self.reconcile_step("107-spec-003-create-and-approve"))
+        self.assertIn("status --issue 108 --apply", self.reconcile_step("108-phase-1-configuration"))
+
+    def test_feature_branches_without_an_issue_do_nothing(self):
+        self.assertIn("nothing to do", self.reconcile_step("003-blast-radius-report"))
 
 
 class BoardOwnerStepTest(unittest.TestCase):

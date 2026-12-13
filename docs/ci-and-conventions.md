@@ -5,8 +5,10 @@ Branch and pull request naming, the GitHub workflows and the `main` ruleset.
 ## Branch and pull request conventions
 
 Phase implementation and repository-maintenance pull requests must be backed by an open issue.
-Create the branch from the issue's **Create branch** action or with
-`gh issue develop` so GitHub records the development link.
+Create the branch with [`scripts/start_work.py <issue>`](../scripts/README.md#start_workpy),
+which names it by these conventions, checks the start-of-work rules and links it to the issue. The
+issue's **Create branch** action or `gh issue develop` also work, because they record the
+development link, but they skip those checks.
 
 - Spec Kit phase: `<github-issue>-phase-<phase-number>-<kebab-case-title>`, for
   example `81-phase-2-foundational-blocking-prerequisites`. GitHub's suggested
@@ -39,7 +41,10 @@ Kit branch. This is branch-routing validation, not an authorization boundary.
 The [PR conventions workflow](../.github/workflows/pr-conventions.yml) validates
 the branch, confirms that its issue is open and matches the phase or
 repository-work type, and adds `Closes #<github-issue>` to the PR body when missing (`Part of #<phase issue>` for a Phase branch, which must not close the Phase on a partial merge). It also
-requires Spec Kit branches to change a file under the matching spec directory.
+requires Spec Kit branches to change a file under the matching spec directory,
+and fails until the PR body states its merge danger door (`Door: one-way` or
+`Door: two-way`; see [Merge danger](review-and-approvals.md#merge-danger) and the
+[pull request template](../.github/pull_request_template.md)).
 The `branch-name` [pre-push hook](local-setup.md#git-hooks) checks branch syntax locally; the
 issue and spec-directory checks run in the PR workflow.
 
@@ -55,17 +60,82 @@ All workflows are in [.github/workflows/](../.github/workflows/); each workflow 
 
 | Workflow (job name)                                                                          | Runs on                                                  | What it checks or does                                                                                                                                                                                                       |
 | -------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Toolkit](../.github/workflows/toolkit.yml): **Repository tools**                               | Every pull request                                       | Runs the Node.js secret-scanner tests in `scripts/`, the Python unit tests, a check that the template repository itself stays uninitialized (only in a repository marked as a GitHub template; skipped in repositories created from it), `check_roadmap.py` (skipped with a notice while the repository is not initialized yet), then `scripts/agent_setup.py check` (see [Coding agents](coding-agents.md#coding-agents)).                                                 |
-| [PR conventions](../.github/workflows/pr-conventions.yml): **Validate branch and link issue**   | Pull request opened, edited, reopened or pushed to       | Validates the branch name. For non-`spec` branches it confirms the issue is open and matches the phase or repository-work type, and adds `Closes #<issue>` to the PR body when missing (`Part of #<issue>` for a Phase branch).                   |
+| [Toolkit](../.github/workflows/toolkit.yml): **Repository tools**                               | Every pull request                                       | Runs `scripts/repository_checks.py` (also run by `scripts/pr_ready.py`): the Node.js secret-scanner tests in `scripts/` (skipped without Node outside CI; missing Node fails in CI), the Python unit tests, a check that the template repository itself stays uninitialized (only in a repository marked as a GitHub template; skipped in repositories created from it), `check_roadmap.py` and `project_context.py` validation (each skipped with a notice while the repository is not initialized yet), then `scripts/agent_setup.py check` (see [Coding agents](coding-agents.md#coding-agents)).                                                 |
+| [PR conventions](../.github/workflows/pr-conventions.yml): **Validate branch and link issue**   | Pull request opened, edited, reopened or pushed to       | Validates the branch name. For non-`spec` branches it confirms the issue is open and matches the phase or repository-work type, and adds `Closes #<issue>` to the PR body when missing (`Part of #<issue>` for a Phase branch). Fails until the body has a `Door: one-way` or `Door: two-way` line (the bootstrap PR is exempt). |
 | [Spec PR phases](../.github/workflows/spec-pr-phases.yml): **Spec and plan merge before tasks** | Every pull request                                       | Fails when a PR adds a new `tasks.md` together with `spec.md` or `plan.md`, or when the feature's `spec.md` and `plan.md` are not yet on the base branch. The `combined-spec-pr-approved` label skips it.                    |
 | [Roadmap dependency gate](../.github/workflows/roadmap-gate.yml): **Roadmap prerequisites**    | Phase pull request opened, reopened, synchronized, labeled or unlabeled | Checks the parent Epic and live roadmap prerequisites using trusted base code. The human-only `prerequisites-acknowledged` label waives known blockers, never data or identity errors; labels whose application by a human user cannot be verified (bot, app-performed or undeterminable actor) are rejected. Label events are authoritative; the triggering user payload counts only while they do not yet show the labeling (re-run the job if the actor cannot be verified). |
-| [Ruleset check](../.github/workflows/ruleset-check.yml): **Default branch ruleset**              | Every pull request; push to `main`                       | Runs `python3 scripts/bootstrap.py github --check` with the optional repository secret `RULESET_CHECK_TOKEN` (a fine-grained PAT limited to this repository; permissions per call and limits of classic tokens: see [Board credentials](bootstrap.md#board-credentials)) and fails (exit 1 drift, exit 2 error) when any GitHub setting it manages (labels, Project board, the `Default branch protection` ruleset, fork pull request approval policy) differs from `project-context.toml`. Changes nothing. Runs only for pushes and pull requests from this repository that Dependabot did not open; fork and Dependabot pull requests are skipped by an explicit condition with a notice. Also skipped with a notice when the secret is unset or the repository is not initialized. Not a required check by default; apply fixes with `bootstrap.py github --apply`. |
+| [Ruleset check](../.github/workflows/ruleset-check.yml): **Default branch ruleset**              | Every pull request; push to `main`                       | Runs `python3 scripts/bootstrap.py github --check --no-board` with the optional repository secret `RULESET_CHECK_TOKEN` (a read-only fine-grained PAT limited to this repository, with Metadata, Administration and Issues read; permissions per call: see [Board credentials](bootstrap.md#board-credentials)) and fails (exit 1 drift, exit 2 error) when the labels, the `Default branch protection` ruleset or the fork pull request approval policy differ from `project-context.toml`. Skips the Project board and the credential report. Changes nothing. Runs only for pushes and pull requests from this repository that Dependabot did not open; fork and Dependabot pull requests are skipped by an explicit condition with a notice. Also skipped with a notice when the secret is unset or the repository is not initialized. Not a required check by default; apply fixes with `bootstrap.py github --apply`. |
 | [Sync Roadmap to GitHub Issues](../.github/workflows/sync-roadmap-issues.yml)                   | Roadmap/spec artifact changes on `main`; daily; manual   | Reconciles roadmap epics, planning issues, dependency links and optional project ordering. A push applies once a roadmap Epic exists (the first sync is manual) unless the variable `ROADMAP_SYNC_AUTO_APPLY` is `false` in any case (own `issue-sync-roadmap` queue); daily runs always preview; a manual run applies only with **Apply changes**.                                                   |
 | [Preview Roadmap Sync](../.github/workflows/sync-roadmap-preview.yml)                           | Pull requests to the default branch that change the roadmap or spec artifacts | Dry run only, with read-only permissions, no secrets and no board credential, running the base branch's scripts on the merge commit's roadmap and specs (same-repository pull requests run their own copy of the workflow, so review `.github/` and `scripts/` changes). Writes the planned changes to the job summary and, for same-repository pull requests, to one comment that reruns update in place. |
 | [Sync Phase Issues](../.github/workflows/sync-phase-issues.yml)                    | Default-branch PR merge; daily/manual preview; manual or opt-in scheduled apply | Creates, updates, reopens and closes the Phase (`Story`) issues from `tasks.md` under the roadmap Epic and adds them to the Project as Planned; no `T###` task issues. Uses the least-privilege workflow token; optional Project updates need a board credential (Board App secrets or `PROJECT_BOARD_TOKEN`) and are skipped with a notice without one. See [Creating Phase issues from tasks](spec-workflow.md#creating-phase-issues-from-tasks). |
-| [Sync project status](../.github/workflows/sync-project-status.yml)                             | Phase branch/PR and issue events; daily; manual           | Reconciles Phase statuses on the configured Project. Requires the shared project context and a board credential (App secrets or `PROJECT_BOARD_TOKEN`); skips with a notice without one. Ignores fork PRs from untrusted authors. Documented in [Creating Phase issues from tasks](spec-workflow.md#creating-phase-issues-from-tasks).                                                     |
+| [Sync project status](../.github/workflows/sync-project-status.yml)                             | Phase or spec-plan branch, PR and issue events; daily; manual | Reconciles Phase and Epic statuses on the configured Project. Requires the shared project context and a board credential (App secrets or `PROJECT_BOARD_TOKEN`); skips with a notice without one. Ignores fork PRs from untrusted authors. Documented in [Creating Phase issues from tasks](spec-workflow.md#creating-phase-issues-from-tasks).                                                     |
+| [PR blast radius](../.github/workflows/pr-blast-radius.yml) | Pull requests to the default branch opened, reopened, pushed to or marked ready | Rates the pull request low, normal or high and keeps one report comment on it. Never blocks a merge. See [PR blast radius report](#pr-blast-radius-report). |
 
 Which of these block merging is configured in the ruleset; see [Repository rulesets](#repository-rulesets). Application build, test and deployment workflows are project-specific: add them in their own workflow files, separate from `toolkit.yml`.
+
+## PR blast radius report
+
+The [PR blast radius workflow](../.github/workflows/pr-blast-radius.yml) runs
+[`scripts/pr_blast_radius.py`](../scripts/README.md#pr_blast_radiuspy) on every pull request to the default branch. It keeps one comment on the pull request and updates it on each push. The comment is advice, never proof: anyone with write access, or any workflow, can post a comment that looks like it. It never blocks a merge, so never make it a required check.
+
+### What the comment says
+
+- **Heading and reason**: `Blast radius: low`, `normal` or `high`, and one sentence for the first rule below that applies.
+- **Irreversible failures**: the failures from `irreversible_failures` that the changed files are in reach of, or `none in reach`, `none configured` or `not checked`.
+- **Review profile**: the agent profile from `agent-definitions/agents.toml` that suits the change.
+- **Overlaps**: other open pull requests, issues and features in progress that touch the same lines, nearby lines or the same file, with advice. `Overlaps: none` when there are none. When they could not be checked, the line says `Overlaps not checked:` with the reason: GitHub could not be read, the API budget is low, or too many open issues. The level does not change because of it.
+- **Compared:** how many pull requests, issues and features in progress were compared, and how many were skipped.
+- A note when the pull request body says `Door: two-way` and the level is high.
+- When a run fails, is cancelled or times out, the comment says `not rated` until the next push.
+- The footer links the workflow run that wrote the comment.
+
+The comment names a file only when its name is plain text; any other name is shown as `a file whose name cannot be shown`.
+
+### Level rules
+
+The first rule that applies sets the level and the reason:
+
+| Rule | Level and reason |
+| --- | --- |
+| The API budget is low | High: the files were not read. |
+| GitHub did not list every changed file | High: the whole change counts. |
+| The risk configuration could not be read | High: `project-context.toml` is invalid or unreadable, or a route names a profile that `agent-definitions/agents.toml` does not define. |
+| The change touches files that set the level | High: `project-context.toml`, `agent-definitions/agents.toml`, the scripts it runs or imports, files in `scripts/` that could stand in for them, every workflow and `.github/actions/`. A pull request must not be able to lower its own rating. |
+| The change touches files in reach of an irreversible failure | High: it names the failure. |
+| The change touches files in a route | The level of the route's profile: `default` is low, `critical-review` is high, any other profile is normal. The highest level wins. The reason reads `<file> is in the <route> route`. |
+| The change touches files in no route | Normal: `<file> is in no route`. |
+| The pull request changes no files | Low. |
+
+### Settings
+
+The report reads `[blast_radius]` in `project-context.toml` and the profiles in `agent-definitions/agents.toml`:
+
+- `[blast_radius.routes]` maps a route name to a profile, as a name or as a table with the files of the route. Only a route with `paths` matches files in the report:
+
+  ```toml
+  [blast_radius.routes]
+  docs = { profile = "default", paths = ["docs/**"] }
+  code = { profile = "implementation", paths = ["src/**"] }
+  ```
+
+- `[[blast_radius.irreversible_failures]]` lists outcomes nobody can undo, each with `name`, `outcome` and `paths`. A change to a matching path is high.
+- See [`project-context.example.toml`](../project-context.example.toml) for the whole section.
+
+Without `[blast_radius]`, no route matches, so every pull request is normal (`is in no route`), unless it changes no files (low), touches a level-setting file, or the report cannot read the files or the configuration (high). The comment says `Irreversible failures: none configured`.
+
+### Fork pull requests
+
+The workflow uses `pull_request_target`, so it runs on fork pull requests with the default branch's code only. The pull request's own files are read as data through the GitHub API and never run. A fork that changes the report's scripts or any workflow is rated high.
+
+### Quota and many issues
+
+The report uses the workflow's `GITHUB_TOKEN` API quota. When the quota is nearly used up, overlaps are turned off and the pull request can be rated high (`the API budget is low`). When there are too many open issues, overlaps are turned off, and the level stays the same. Either way the comment says the overlaps were not checked; it never says `Overlaps: none`.
+
+### Settings to keep
+
+- Keep **Allow GitHub Actions to create and approve pull requests** off (Settings → Actions → General). The workflow does not need it.
+- Do not add the report to the ruleset's required checks.
+- The workflow's token needs `contents: read`, `issues: read` and `pull-requests: write`; the workflow sets these itself.
 
 ## Repository rulesets
 
@@ -77,7 +147,7 @@ The default branch (`main`) is protected by one GitHub ruleset, **Default branch
 | Block force pushes                    | On                                    | History on `main` cannot be rewritten.                                     |
 | Require a pull request before merging | On, with `[review] required_approvals` approvals | No direct pushes to `main`; non-authors approve (none are required when it is 0). With 2 or more approvals, stale approvals are dismissed on push. |
 | Automatically request Copilot review | On here; not created by `bootstrap.py github` | Copilot reviews every pull request.                                        |
-| Require status checks to pass         | On, with the checks listed below      | A pull request cannot merge while a listed check fails or is missing.      |
+| Require status checks to pass         | On, with the checks listed below      | A pull request cannot merge while a listed check fails or is missing. Branches must also be up to date with `main` (`strict_required_status_checks_policy`); update with `git merge origin/main`. |
 
 Required status checks (job names as shown on a pull request):
 
@@ -93,6 +163,6 @@ Notes:
 - A check only appears in the ruleset's **Add checks** search after it has run on a pull request, and its workflow must exist on the default branch to trigger for every pull request.
 - A required check that never reports, for example because the workflow was renamed or skipped, blocks the pull request as "waiting for status". Update the ruleset when you rename a job.
 - `bootstrap.py github --apply` never lowers the approval count or last-push approval of an existing ruleset unless you pass `--allow-weaken`; it prints a `Warning:` instead, and `--check` exits 1.
-- The [Ruleset check](../.github/workflows/ruleset-check.yml) workflow runs `bootstrap.py github --check` in CI when the `RULESET_CHECK_TOKEN` secret is set, so drift from `project-context.toml` fails a pull request or push. A skipped run (fork or Dependabot pull request, unset secret, uninitialized repository) ends green, so a green result does not prove the check ran; keep that in mind before making it a required check.
+- The [Ruleset check](../.github/workflows/ruleset-check.yml) workflow runs `bootstrap.py github --check --no-board` in CI when the `RULESET_CHECK_TOKEN` secret is set, so drift from `project-context.toml` fails a pull request or push. A skipped run (fork or Dependabot pull request, unset secret, uninitialized repository) ends green, so a green result does not prove the check ran; keep that in mind before making it a required check.
 - Adding a rule or check is a settings change, not a code change. Record it in the pull request that introduces the workflow, and keep this section in step with the ruleset.
 - `combined-spec-pr-approved` is a label, not a ruleset setting. It lets a pull request pass **Spec and plan merge before tasks** when the team has agreed to combine spec, plan and tasks.

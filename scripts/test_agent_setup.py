@@ -95,6 +95,7 @@ class AgentSetupTest(unittest.TestCase):
         write(root, ".agents/skills/speckit-roadmap-sync/SKILL.md", "roadmap\n")
         write(root, "agent-definitions/code-reviewer.md", AGENT)
         write(root, "agent-definitions/agents.toml", CONFIG)
+        self.write_hooks()
         (root / ".claude").mkdir()
         os.symlink("../.agents/skills", root / ".claude/skills")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -151,6 +152,40 @@ class AgentSetupTest(unittest.TestCase):
         self.assertEqual([], self.problems())
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, setup.run_check(self.root))
+
+    def write_hooks(self, optional="false", with_taskstoissues=False):
+        mandatory = {
+            "roadmap-entry.check": "before_specify", "speckit.clarify": "after_specify",
+            "clarify-record.ensure": "after_clarify", "blast-radius.plan": "after_plan",
+            "plan-merged.check": "before_tasks", "speckit.analyze": "after_tasks",
+            "roadmap-dependency.check": "before_implement",
+            "code-review-and-quality": "after_implement",
+        }
+        text = "hooks:\n" + "".join(
+            f"  {event}:\n    - extension: x\n      command: {command}\n"
+            f"      enabled: true\n      optional: {optional}\n"
+            for command, event in mandatory.items()) + "installed: []\n"
+        write(self.root, ".specify/extensions.yml", text)
+        if with_taskstoissues:
+            write(self.root, ".agents/skills/speckit-taskstoissues/SKILL.md", "x\n")
+
+    def test_complete_mandatory_hooks_pass(self):
+        self.write_hooks()
+        self.assertEqual([], self.problems())
+
+    def test_flags_optional_mandatory_hook(self):
+        self.write_hooks(optional="true")
+        problems = self.problems()
+        self.assertEqual(8, len(problems), problems)
+        self.assertIn("optional: false", problems[0])
+
+    def test_flags_taskstoissues_skill(self):
+        self.write_hooks(with_taskstoissues=True)
+        self.assert_single_problem("taskstoissues")
+
+    def test_flags_missing_hook_file(self):
+        (self.root / ".specify/extensions.yml").unlink()
+        self.assert_single_problem(".specify/extensions.yml")
 
     def test_flags_manifest_from_another_version(self):
         self.write_manifest(version="1.3.0")

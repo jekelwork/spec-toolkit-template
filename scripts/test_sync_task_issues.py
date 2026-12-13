@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -56,6 +57,18 @@ class OriginRepoTest(unittest.TestCase):
     def test_a_remote_that_is_not_github_ends_the_process(self):
         with self.assertRaises(SystemExit):
             self.origin("https://example.com/acme/widgets.git")
+
+
+class ProjectArgumentsTest(unittest.TestCase):
+    def test_a_context_error_is_escaped_on_one_line(self):
+        args = SimpleNamespace(skip_project=False, project_owner=None, project_number=None)
+        with patch.object(sync_task_issues.project_context, "load_context",
+                          side_effect=ValueError("route 'a\nb\x1b[31m'")):
+            with self.assertRaises(SystemExit) as stopped:
+                sync_task_issues.project_arguments(args)
+        self.assertEqual(str(stopped.exception),
+                         f"Invalid project context TOML {sync_task_issues.project_context.DEFAULT_CONFIG}: "
+                         "route 'a\\nb\\x1b[31m'")
 
 
 class SyncTaskIssuesTest(unittest.TestCase):
@@ -115,6 +128,21 @@ class SyncTaskIssuesTest(unittest.TestCase):
         self.assertIn("- [ ] T002 Add resolvers (depends on T001)", body)
         self.assertIn("<!-- speckit-phase: specs/900-demo#phase-1 -->", body)
         self.assertIn("<!-- speckit-roadmap-phase: 900#phase-1 -->", body)
+
+    def test_phase_titles_start_with_the_roadmap_id_of_the_feature_directory(self):
+        text = "# Tasks: Demo\n\n## Phase 2: Board views\n\n- [ ] T001 A\n"
+        with tempfile.TemporaryDirectory() as directory:
+            for name, expected in (
+                ("007-x", "007 \u00b7 Phase 2: Board views"),
+                ("no-prefix", "Phase 2: Board views"),
+            ):
+                path = Path(directory) / name / "tasks.md"
+                path.parent.mkdir()
+                path.write_text(text, encoding="utf-8")
+
+                feature = sync_task_issues.parse_feature(path)
+
+                self.assertEqual(expected, feature["phases"][0]["title"], name)
 
     def test_phase_numbers_are_identities_and_gaps_are_allowed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -253,6 +281,31 @@ class SyncTaskIssuesTest(unittest.TestCase):
         self.assertIn("repos/example/project/issues/1", gh.call_args.args)
 
     @patch.object(sync_task_issues, "gh")
+    def test_records_every_state_change_including_the_epic(self, gh):
+        state_changes = {}
+        sync_task_issues.close_completed_issues(
+            "repos/example/project",
+            [("Phase 1", {"number": 1, "state": "open"}), ("epic", {"number": 20, "state": "open"})],
+            apply=False,
+            state_changes=state_changes,
+        )
+
+        self.assertEqual(
+            {1: ("closed", "completed"), 20: ("closed", "completed")}, state_changes
+        )
+
+    def test_status_sync_sees_every_state_change(self):
+        status = unittest.mock.Mock()
+        args = unittest.mock.Mock(project_owner="example-org", project_number=42)
+        changes = {1: ("closed", "completed"), 20: ("closed", "completed")}
+        with patch.object(sync_task_issues, "load_status_sync", return_value=status):
+            sync_task_issues.sync_phase_statuses("o", "r", args, changes, False)
+
+        self.assertEqual([1, 20], [c.kwargs["issue_number"] for c in status.reconcile.call_args_list])
+        for call in status.reconcile.call_args_list:
+            self.assertEqual(changes, call.kwargs["state_overrides"])
+
+    @patch.object(sync_task_issues, "gh")
     def test_dry_run_does_not_close(self, gh):
         sync_task_issues.close_completed_issues(
             "repos/example/project", [("Phase 1", {"number": 1, "state": "open"})], apply=False
@@ -365,7 +418,7 @@ SPEC_PLAN_900 = "<!-- speckit-planning: 900#spec-plan -->\n\nPlanning body"
 PHASE_1_900 = (
     f"{sync_task_issues.phase_marker(FEATURE_900, 'phase-1')}\n\nProvisional Phase 1 body"
 )
-PHASE_1_TITLE = "Phase 1: Kickoff — Issue Tracking (API)"
+PHASE_1_TITLE = "900 · Phase 1: Kickoff — Issue Tracking (API)"
 
 
 def phase_issue_body(number):
@@ -647,13 +700,18 @@ class PhaseSyncTest(unittest.TestCase):
         self.assertEqual(0, result)
         phases = self.phases(fake)
         self.assertEqual(2, len(phases))
-        self.assertEqual("Phase 1: Setup", fake.issues[3]["title"])
+        self.assertEqual("900 · Phase 1: Setup", fake.issues[3]["title"])
         self.assertIn("**Goal**: Schema and resolvers.", fake.issues[3]["body"])
-        self.assertIn("- [ ] T002 Add the issue resolvers (depends on T001)", fake.issues[3]["body"])
-        phase_2 = next(issue for issue in phases.values() if issue["title"] == "Phase 2: Polish")
+        self.assertIn(
+            "- [ ] T002 Add the issue resolvers (depends on T001)", fake.issues[3]["body"]
+        )
+        phase_2 = next(
+            issue for issue in phases.values() if issue["title"] == "900 · Phase 2: Polish"
+        )
         self.assertIn("<!-- speckit-roadmap-phase: 900#phase-2 -->", phase_2["body"])
         self.assertEqual(
-            ["Phase 1: Setup", "Phase 2: Polish"], sorted(i["title"] for i in phases.values())
+            ["900 · Phase 1: Setup", "900 · Phase 2: Polish"],
+            sorted(i["title"] for i in phases.values()),
         )
         self.assertEqual([1, 1], [fake.parents[n] for n in phases])
         self.assertEqual(planning_before, fake.issues[2])
@@ -671,7 +729,7 @@ class PhaseSyncTest(unittest.TestCase):
         result, _ = self.run_sync(fake, "--apply")
 
         self.assertEqual(0, result)
-        self.assertEqual("Phase 1: Setup", fake.issues[3]["title"])
+        self.assertEqual("900 · Phase 1: Setup", fake.issues[3]["title"])
         self.assertIn(
             sync_task_issues.phase_marker(FEATURE_900, "phase-1"), fake.issues[3]["body"]
         )
@@ -686,6 +744,70 @@ class PhaseSyncTest(unittest.TestCase):
                 for issue in fake.issues.values()
             ),
         )
+
+    def test_open_phase_with_the_old_title_is_retitled_on_one_dry_run_line(self):
+        fake = self.initialized()
+        self.run_sync(fake, "--apply")
+        fake.issues[3]["title"] = "Phase 1: Setup"
+        fake.issues[4]["title"] = "Phase 2: Polish"
+
+        result, output = self.run_sync(fake, "--check")
+
+        self.assertEqual(1, result)
+        lines = [line for line in output.splitlines() if "[dry-run] update" in line]
+        self.assertEqual(
+            [
+                "[dry-run] update #3 (Phase 1: Setup): "
+                "title \u2192 900 \u00b7 Phase 1: Setup",
+                "[dry-run] update #4 (Phase 2: Polish): "
+                "title \u2192 900 \u00b7 Phase 2: Polish",
+            ],
+            lines,
+        )
+        self.assertIn("2 pending change(s)", output)
+
+    def test_body_only_change_keeps_the_dry_run_line_without_a_title_ending(self):
+        fake = self.initialized()
+        self.run_sync(fake, "--apply")
+        fake.issues[3]["body"] += "\nstale"
+
+        _, output = self.run_sync(fake, "--check")
+
+        lines = [line for line in output.splitlines() if "[dry-run] update" in line]
+        self.assertEqual(["[dry-run] update #3 (900 \u00b7 Phase 1: Setup)"], lines)
+
+    def test_closed_phase_with_the_old_title_is_not_retitled(self):
+        self.write_tasks("x", "x", "x")
+        fake = self.initialized()
+        self.run_sync(fake, "--apply")
+        fake.issues[4].update(state="closed", state_reason="completed", title="Phase 2: Polish")
+
+        self.run_sync(fake, "--apply")
+
+        self.assertEqual("Phase 2: Polish", fake.issues[4]["title"])
+
+    def test_closed_completed_provisional_phase_1_is_retitled_in_either_form(self):
+        for old in (
+            "Phase 1: Kickoff \u2014 Issue Tracking (API)",
+            "900 \u00b7 Phase 1: Kickoff \u2014 Issue Tracking (API)",
+        ):
+            with self.subTest(old=old):
+                self.write_tasks("x", "x", "x")
+                fake = self.initialized()
+                fake.issues[3].update(state="closed", state_reason="completed", title=old)
+
+                self.run_sync(fake, "--apply")
+
+                self.assertEqual("900 \u00b7 Phase 1: Setup", fake.issues[3]["title"])
+
+    def test_closed_completed_phase_1_titled_from_tasks_md_is_not_retitled(self):
+        self.write_tasks("x", "x", "x")
+        fake = self.initialized()
+        fake.issues[3].update(state="closed", state_reason="completed", title="Phase 1: Setup")
+
+        self.run_sync(fake, "--apply")
+
+        self.assertEqual("Phase 1: Setup", fake.issues[3]["title"])
 
     def test_creates_no_task_issues_and_leaves_unrelated_issues_alone(self):
         fake = self.initialized()
@@ -850,7 +972,7 @@ class PhaseSyncTest(unittest.TestCase):
         self.assertIn("stays open", output)
         self.assertEqual("closed", fake.issues[3]["state"])
         open_phases = [i for i in self.phases(fake).values() if i["state"] == "open"]
-        self.assertEqual(["Phase 2: Polish"], [i["title"] for i in open_phases])
+        self.assertEqual(["900 · Phase 2: Polish"], [i["title"] for i in open_phases])
 
     def test_phases_and_epic_close_when_everything_is_checked(self):
         self.write_tasks("x", "x", "x")
@@ -936,7 +1058,7 @@ class PhaseSyncTest(unittest.TestCase):
         result, _ = self.run_sync(fake, "--apply")
 
         self.assertEqual(0, result)
-        self.assertEqual("Phase 1: Foundations", fake.issues[3]["title"])
+        self.assertEqual("900 · Phase 1: Foundations", fake.issues[3]["title"])
         self.assertIn("Phase 1: Foundations", fake.issues[3]["body"])
         self.assertEqual(
             ("closed", "completed"),
@@ -953,7 +1075,7 @@ class PhaseSyncTest(unittest.TestCase):
 
         self.run_sync(fake, "--apply")
 
-        extra = next(i for i in fake.issues.values() if i["title"] == "Phase 4: Extra")
+        extra = next(i for i in fake.issues.values() if i["title"] == "900 · Phase 4: Extra")
         self.assertEqual(1, fake.parents[extra["number"]])
         self.assertEqual("open", extra["state"])
 
@@ -964,7 +1086,7 @@ class PhaseSyncTest(unittest.TestCase):
 
         self.run_sync(fake, "--apply")
 
-        self.assertEqual("Phase 1: Foundations", fake.issues[3]["title"])
+        self.assertEqual("900 · Phase 1: Foundations", fake.issues[3]["title"])
         self.assertEqual(2, len(self.phases(fake)))
 
     def test_removed_planned_phase_is_retired_and_does_not_block_epic(self):

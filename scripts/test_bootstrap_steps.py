@@ -30,14 +30,15 @@ from test_bootstrap_check import CONTEXT as CHECK_CONTEXT, ROADMAP  # noqa: E402
 from test_bootstrap_github import CONTEXT, FakeGitHub  # noqa: E402
 
 REPO = "acme/widgets"
-IDS = ("prerequisites", "bootstrap_issue", "project_context", "constitution", "roadmap",
-       "github_settings", "board_credential", "board_workflows", "pull_request", "merge",
-       "first_sync")
+IDS = ("prerequisites", "bootstrap_issue", "project_context", "project_brief", "constitution",
+       "roadmap", "github_settings", "board_credential", "board_workflows", "pull_request",
+       "merge", "first_sync")
 # id: (blocking, actor, needs_decision, needs_confirmation, bypasses_review), from data-model.md
 TABLE = {
     "prerequisites": (True, "user", False, False, False),
     "bootstrap_issue": (True, "engine", False, True, True),
     "project_context": (True, "engine", True, True, True),
+    "project_brief": (True, "user", True, False, False),
     "constitution": (True, "user", True, False, False),
     "roadmap": (True, "user", True, False, False),
     "github_settings": (True, "engine", False, True, True),
@@ -55,7 +56,7 @@ UNREAD_TITLE = (
 
 
 class CatalogueTest(unittest.TestCase):
-    def test_eleven_steps_in_the_fixed_order(self):
+    def test_twelve_steps_in_the_fixed_order(self):
         self.assertEqual(IDS, tuple(entry.id for entry in bootstrap_steps.CATALOGUE))
 
     def test_fixed_values_match_the_data_model_table(self):
@@ -118,7 +119,7 @@ class FakeRepo:
                  context_text="[project]\n", error_message="HTTP 500: server error"):
         self.calls = []
         self.default = default
-        self.present = bootstrap_steps.BOOTSTRAP_FILES if present is None else present
+        self.present = bootstrap_steps.MERGE_MARKERS if present is None else present
         self.error_on = error_on
         self.no_default = no_default
         self.tip_error = tip_error
@@ -193,7 +194,7 @@ class RepositoryContextTest(unittest.TestCase):
         self.assertIs(False, context.bootstrap_merged)
 
     def test_a_read_error_keeps_its_first_line(self):
-        for failing in bootstrap_steps.BOOTSTRAP_FILES:
+        for failing in bootstrap_steps.MERGE_MARKERS:
             with self.subTest(failing=failing):
                 run = FakeRepo(error_on=failing, error_message="HTTP 502: bad gateway\nmore")
 
@@ -211,14 +212,29 @@ class RepositoryContextTest(unittest.TestCase):
         self.assertIsNone(context.context_text)
 
     def test_a_missing_file_is_not_merged(self):
-        for missing in bootstrap_steps.BOOTSTRAP_FILES:
+        for missing in bootstrap_steps.MERGE_MARKERS:
             with self.subTest(missing=missing):
-                present = tuple(f for f in bootstrap_steps.BOOTSTRAP_FILES if f != missing)
+                present = tuple(f for f in bootstrap_steps.MERGE_MARKERS if f != missing)
 
                 context = self.read(FakeRepo(present=present))
 
                 self.assertIs(False, context.bootstrap_merged)
                 self.assertEqual("main", context.default_branch)
+
+    def test_the_file_sets_split_merge_markers_from_bootstrap_files(self):
+        self.assertEqual(
+            ("project-context.toml", ".specify/memory/constitution.md", "ROADMAP.md"),
+            bootstrap_steps.MERGE_MARKERS)
+        self.assertEqual(bootstrap_steps.MERGE_MARKERS + ("project-brief.md",),
+                         bootstrap_steps.BOOTSTRAP_FILES)
+
+    def test_a_default_branch_without_the_brief_is_merged_and_the_brief_is_never_read(self):
+        run = FakeRepo(present=bootstrap_steps.MERGE_MARKERS)
+
+        context = self.read(run)
+
+        self.assertIs(True, context.bootstrap_merged)
+        self.assertFalse(any("project-brief.md" in " ".join(c) for c in run.calls))
 
     def test_a_404_on_every_file_is_not_merged(self):
         self.assertIs(False, self.read(FakeRepo(present=())).bootstrap_merged)
@@ -818,7 +834,7 @@ class BootstrapIssueTest(unittest.TestCase):
             "; untracked files, carried over and not committed: notes/a.md, scratch.txt"),
             step.title)
         self.assertNotIn("other uncommitted", step.title)
-        self.assertEqual(1, bootstrap_steps.FORMAT_VERSION)
+        self.assertEqual(2, bootstrap_steps.FORMAT_VERSION)
 
     def test_a_changed_tracked_file_blocks_with_the_commit_stash_or_revert_text(self):
         status = " M scripts/a.py\0A  docs/b.md\0"
@@ -972,6 +988,48 @@ class ProjectContextStepTest(LocalFilesTestCase):
         step = self.detect(context(True, text=CONTEXT.format(approvals=1)))
 
         self.assertEqual("done", step.state)
+
+
+class ProjectBriefStepTest(LocalFilesTestCase):
+    BRIEF = "project-brief.md"
+    CONSTITUTION = ".specify/memory/constitution.md"
+
+    def test_missing_asks_for_the_skill(self):
+        step = bootstrap_steps.detect_project_brief(self.root, context(False))
+
+        self.assertEqual(("todo", "Project brief is missing (project-brief.md)"),
+                         (step.state, step.title))
+        self.assertEqual(
+            {"text": "Run the project-brief skill in your coding agent to answer the project "
+                     "questions.",
+             "command": None, "doc": "docs/bootstrap.md#project-brief"}, step.action)
+        self.assertFalse(step.performable)
+
+    def test_an_existing_brief_is_done(self):
+        self.write(self.BRIEF, "# Brief\n")
+
+        step = bootstrap_steps.detect_project_brief(self.root, context(None))
+
+        self.assertEqual(("done", "Project brief exists"), (step.state, step.title))
+
+    def test_an_existing_constitution_makes_the_brief_not_needed(self):
+        self.write(self.CONSTITUTION, "# C\n")
+
+        step = bootstrap_steps.detect_project_brief(self.root, context(False))
+
+        self.assertEqual(("done", "Project brief not needed: the constitution exists"),
+                         (step.state, step.title))
+
+    def test_merged_is_done_without_either_file(self):
+        step = bootstrap_steps.detect_project_brief(self.root, context(True))
+
+        self.assertEqual(("done", "Project brief exists or is not needed (bootstrap is merged)"),
+                         (step.state, step.title))
+
+    def test_the_brief_comes_after_the_context_and_before_the_constitution(self):
+        self.assertEqual(
+            ["project_context", "project_brief", "constitution"],
+            [entry.id for entry in bootstrap_steps.CATALOGUE][2:5])
 
 
 class ConstitutionStepTest(LocalFilesTestCase):
@@ -1217,6 +1275,28 @@ class GitHubSettingsTest(LocalFilesTestCase):
 
         self.assertIn("fork approval", self.detect(run).title)
 
+    def test_a_missing_toolkit_view_is_a_todo_and_its_line_is_counted_in_the_title(self):
+        run = SettingsGitHub()
+        self.apply(run)
+        self.assertEqual("done", self.detect(run).state)
+        run.board["views"] = [FakeGitHub.view("View 1")]  # a board with only GitHub's default view
+
+        step = self.detect(run)
+
+        self.assertEqual(("todo", True), (step.state, step.performable))
+        self.assertEqual("GitHub settings differ (3 change(s))", step.title)  # 2 creates, 1 delete
+        self.assertEqual([], run.writes)
+
+    def test_the_done_title_names_the_views(self):
+        run = SettingsGitHub()
+        self.apply(run)
+
+        step = self.detect(run)
+
+        self.assertEqual("done", step.state)
+        self.assertEqual(
+            "GitHub settings match (labels, board, views, ruleset, fork approval)", step.title)
+
     def test_unloadable_context_is_not_checked_with_the_first_line(self):
         self.write("project-context.toml", "[project]\nname = 'x'\n")
 
@@ -1425,11 +1505,13 @@ class BoardCredentialTest(unittest.TestCase):
 
 WORKFLOW_PR = "Pull request linked to issue"
 WORKFLOW_SUB = "Auto-add sub-issues to project"
+WORKFLOW_AUTO_ADD = "Auto-add to project"
 
 
 def workflows_world(states=None, error=None):
     """The board GraphQL answer; `states` maps a workflow name to its enabled flag."""
-    states = {WORKFLOW_PR: True, WORKFLOW_SUB: True} if states is None else states
+    states = ({WORKFLOW_PR: True, WORKFLOW_SUB: True, WORKFLOW_AUTO_ADD: True}
+              if states is None else states)
     nodes = [{"name": name, "enabled": enabled} for name, enabled in states.items()]
     answer = error or json.dumps(
         {"data": {"repositoryOwner": {"projectV2": {"workflows": {"nodes": nodes}}}}})
@@ -1450,12 +1532,14 @@ class BoardWorkflowsTest(LocalFilesTestCase):
         self.assertEqual(("board_workflows", "done"), (step.id, step.state))
         self.assertIsNone(step.action)
         self.assertEqual(
-            'Board workflow "Pull request linked to issue" is on; check that it sets Status '
-            "to In review (the API cannot read it)", step.title)
-        self.assertEqual({WORKFLOW_PR: True, WORKFLOW_SUB: True}, step.details["workflows"])
+            'Board workflows "Pull request linked to issue" and "Auto-add to project" are on; '
+            "check that the first sets Status to In review (the API cannot read it)", step.title)
+        self.assertEqual({WORKFLOW_PR: True, WORKFLOW_SUB: True, WORKFLOW_AUTO_ADD: True},
+                         step.details["workflows"])
 
     def test_pull_request_linked_off_is_manual_naming_the_page_and_the_status(self):
-        step = self.detect(workflows_world({WORKFLOW_PR: False, WORKFLOW_SUB: True}))
+        step = self.detect(workflows_world(
+            {WORKFLOW_PR: False, WORKFLOW_SUB: True, WORKFLOW_AUTO_ADD: True}))
 
         self.assertEqual("manual", step.state)
         self.assertIn(WORKFLOW_PR, step.title)
@@ -1464,10 +1548,12 @@ class BoardWorkflowsTest(LocalFilesTestCase):
         self.assertIn(WORKFLOW_PR, step.action["text"])
         self.assertIsNone(step.action["command"])
         self.assertEqual("docs/bootstrap.md#github-settings", step.action["doc"])
-        self.assertEqual({WORKFLOW_PR: False, WORKFLOW_SUB: True}, step.details["workflows"])
+        self.assertEqual({WORKFLOW_PR: False, WORKFLOW_SUB: True, WORKFLOW_AUTO_ADD: True},
+                         step.details["workflows"])
 
     def test_the_sub_issues_workflow_is_reported_in_details_only(self):
-        step = self.detect(workflows_world({WORKFLOW_PR: True, WORKFLOW_SUB: False}))
+        step = self.detect(workflows_world(
+            {WORKFLOW_PR: True, WORKFLOW_SUB: False, WORKFLOW_AUTO_ADD: True}))
 
         self.assertEqual("done", step.state)
         self.assertIsNone(step.action)
@@ -1477,14 +1563,16 @@ class BoardWorkflowsTest(LocalFilesTestCase):
         step = self.detect(workflows_world(error=gh_error("HTTP 403: scope")))
 
         self.assertEqual("not_checked", step.state)
-        self.assertEqual({WORKFLOW_PR: None, WORKFLOW_SUB: None}, step.details["workflows"])
+        self.assertEqual({WORKFLOW_PR: None, WORKFLOW_SUB: None, WORKFLOW_AUTO_ADD: None},
+                         step.details["workflows"])
         self.assertIsNotNone(step.action)
 
     def test_a_missing_workflow_name_is_not_checked(self):
-        step = self.detect(workflows_world({WORKFLOW_SUB: True}))
+        step = self.detect(workflows_world({WORKFLOW_SUB: True, WORKFLOW_AUTO_ADD: True}))
 
         self.assertEqual("not_checked", step.state)
-        self.assertEqual({WORKFLOW_PR: None, WORKFLOW_SUB: True}, step.details["workflows"])
+        self.assertEqual({WORKFLOW_PR: None, WORKFLOW_SUB: True, WORKFLOW_AUTO_ADD: True},
+                         step.details["workflows"])
 
     def test_the_board_comes_from_the_default_branch_once_merged(self):
         self.write("project-context.toml", "not a context")
@@ -1509,6 +1597,212 @@ class BoardWorkflowsTest(LocalFilesTestCase):
         for states in ({WORKFLOW_PR: False, WORKFLOW_SUB: False}, {}):
             step = self.detect(workflows_world(states))
             self.assertFalse(step.blocking)
+
+
+NOT_LISTED = "absent"  # a board state in the tests below: the list does not contain the name
+MARKER_TEXT = "not listed"  # what the engine's internal marker looks like; never in the JSON
+PAGE = "Open the board's Workflows page (project #3 of acme)"
+LINKED_SENTENCE = f'{PAGE}, enable "{WORKFLOW_PR}" and set Status to In review.'
+AUTO_OFF_TAIL = (
+    'edit the existing "Auto-add to project" workflow (do not create another), choose this '
+    'repository, set the filter to "is:issue is:open" (not "label:bug", not pull requests) and '
+    "save. Existing issues are added only when they are next updated.")
+AUTO_OFF_SENTENCE = f"E{AUTO_OFF_TAIL[1:]}"  # the same text as a sentence of its own
+NOT_LISTED_HEAD = 'The board\'s list of workflows does not contain "Auto-add to project". '
+NOT_LISTED_TAIL = (
+    "it, and edit or enable the existing workflow (do not create another) with this repository "
+    'and the filter "is:issue is:open" (not "label:bug", not pull requests). Existing issues '
+    "are added only when they are next updated.")
+STATUS_REMINDER = (
+    f'Also check that "{WORKFLOW_PR}" sets Status to In review (the API cannot read it).')
+NOT_FOUND = f'"{WORKFLOW_AUTO_ADD}" was not found in the board\'s list'
+
+
+def board_step(root, linked, auto):
+    """detect_board_workflows for a board whose two workflows are `linked` and `auto`: True,
+    False, None (unreadable) or NOT_LISTED (the board's list does not contain it)."""
+    states = {WORKFLOW_SUB: True}
+    for name, state in ((WORKFLOW_PR, linked), (WORKFLOW_AUTO_ADD, auto)):
+        if state != NOT_LISTED:
+            states[name] = state
+    return bootstrap_steps.detect_board_workflows(root, workflows_world(states), context(False))
+
+
+class BoardWorkflowsDecisionTableTest(LocalFilesTestCase):
+    """One test per row of the board_workflows decision table (data-model.md)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("project-context.toml", CONTEXT.format(approvals=1))
+
+    def step(self, linked, auto):
+        step = board_step(self.root, linked, auto)
+        self.assertFalse(step.blocking)
+        self.assertEqual("user_web", step.actor)
+        return step
+
+    def check_manual(self, step, title, text):
+        self.assertEqual("manual", step.state)
+        self.assertEqual(title, step.title)
+        self.assertEqual(text, step.action["text"])
+        self.assertIsNone(step.action["command"])
+        self.assertEqual("docs/bootstrap.md#github-settings", step.action["doc"])
+        self.assertNotIn("Fix the cause", step.action["text"])
+
+    def check_not_checked(self, step, reason):
+        self.assertEqual("not_checked", step.state)
+        self.assertEqual(f"Board workflows could not be checked: {reason}", step.title)
+
+    def test_row_linked_on_auto_add_on_is_done(self):
+        step = self.step(True, True)
+        self.assertEqual("done", step.state)
+        self.assertIsNone(step.action)
+
+    def test_row_linked_off_auto_add_on(self):
+        self.check_manual(self.step(False, True), f'Board workflow "{WORKFLOW_PR}" is off',
+                          LINKED_SENTENCE)
+
+    def test_row_linked_on_auto_add_off(self):
+        self.check_manual(
+            self.step(True, False), f'Board workflow "{WORKFLOW_AUTO_ADD}" is off',
+            f"{PAGE}, {AUTO_OFF_TAIL} {STATUS_REMINDER}")
+
+    def test_row_linked_off_auto_add_off(self):
+        self.check_manual(
+            self.step(False, False),
+            f'Board workflows "{WORKFLOW_PR}" and "{WORKFLOW_AUTO_ADD}" are off',
+            f"{LINKED_SENTENCE} {AUTO_OFF_SENTENCE}")
+
+    def test_row_linked_on_auto_add_not_listed(self):
+        self.check_manual(
+            self.step(True, NOT_LISTED), f"Board workflow {NOT_FOUND}",
+            f"{NOT_LISTED_HEAD}{PAGE}, check {NOT_LISTED_TAIL} {STATUS_REMINDER}")
+
+    def test_row_linked_off_auto_add_not_listed(self):
+        self.check_manual(
+            self.step(False, NOT_LISTED),
+            f'Board workflow "{WORKFLOW_PR}" is off and {NOT_FOUND}',
+            f"{LINKED_SENTENCE} {NOT_LISTED_HEAD}Check {NOT_LISTED_TAIL}")
+
+    def test_row_linked_off_auto_add_unreadable(self):
+        self.check_manual(
+            self.step(False, None), f'Board workflow "{WORKFLOW_PR}" is off',
+            f'{LINKED_SENTENCE} "{WORKFLOW_AUTO_ADD}" could not be read.')
+
+    def test_row_linked_unreadable_auto_add_off(self):
+        self.check_manual(
+            self.step(None, False), f'Board workflow "{WORKFLOW_AUTO_ADD}" is off',
+            f'{PAGE}, {AUTO_OFF_TAIL} "{WORKFLOW_PR}" could not be read.')
+
+    def test_row_linked_unreadable_auto_add_not_listed(self):
+        self.check_manual(
+            self.step(None, NOT_LISTED), f"Board workflow {NOT_FOUND}",
+            f'{NOT_LISTED_HEAD}{PAGE}, check {NOT_LISTED_TAIL} "{WORKFLOW_PR}" could not be read.')
+
+    def test_row_linked_on_auto_add_unreadable_is_not_checked(self):
+        self.check_not_checked(
+            self.step(True, None), f'the "{WORKFLOW_AUTO_ADD}" workflow could not be read')
+
+    def test_row_linked_unreadable_auto_add_on_is_not_checked(self):
+        self.check_not_checked(
+            self.step(None, True), f'the "{WORKFLOW_PR}" workflow could not be read')
+
+    def test_row_both_unreadable_is_not_checked(self):
+        self.check_not_checked(
+            self.step(None, None),
+            f'the "{WORKFLOW_PR}" and "{WORKFLOW_AUTO_ADD}" workflows could not be read')
+
+    def test_every_auto_add_action_says_existing_issues_are_added_when_next_updated(self):
+        for linked in (True, False, None):
+            for auto in (False, NOT_LISTED):
+                with self.subTest(linked=linked, auto=auto):
+                    self.assertIn("Existing issues are added only when they are next updated.",
+                                  self.step(linked, auto).action["text"])
+
+    def test_the_status_reminder_only_follows_linked_on_with_auto_add_needing_action(self):
+        for linked, auto, expected in (
+                (True, False, True), (True, NOT_LISTED, True), (False, False, False),
+                (False, NOT_LISTED, False), (None, False, False), (False, True, False),
+                (True, None, False)):
+            with self.subTest(linked=linked, auto=auto):
+                step = self.step(linked, auto)
+                self.assertEqual(expected, STATUS_REMINDER in (step.action or {}).get("text", ""))
+
+    def test_an_unreadable_board_context_keeps_its_title(self):
+        (self.root / "project-context.toml").unlink()
+        step = bootstrap_steps.detect_board_workflows(
+            self.root, workflows_world(), context(False))
+        self.check_not_checked(step, "project-context.toml is missing")
+
+
+class BoardWorkflowsJsonShapeTest(LocalFilesTestCase):
+    """The `check --json` shape of the board_workflows step (contracts/check-json-changes.md)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("project-context.toml", CONTEXT.format(approvals=1))
+
+    def shown(self, step):
+        return json.loads(json.dumps(dataclasses.asdict(step)))
+
+    def test_all_three_names_are_listed_and_not_listed_is_empty_when_all_were_listed(self):
+        details = self.shown(board_step(self.root, True, False))["details"]
+        self.assertEqual({WORKFLOW_PR: True, WORKFLOW_SUB: True, WORKFLOW_AUTO_ADD: False},
+                         details["workflows"])
+        self.assertEqual([], details["not_listed"])
+
+    def test_a_not_listed_workflow_is_null_and_named_in_not_listed(self):
+        details = self.shown(board_step(self.root, True, NOT_LISTED))["details"]
+        self.assertEqual({WORKFLOW_PR: True, WORKFLOW_SUB: True, WORKFLOW_AUTO_ADD: None},
+                         details["workflows"])
+        self.assertEqual([WORKFLOW_AUTO_ADD], details["not_listed"])
+
+    def test_the_marker_never_reaches_the_json_in_any_row_with_auto_add_not_listed(self):
+        for linked in (True, False, None):
+            with self.subTest(linked=linked):
+                shown = self.shown(board_step(self.root, linked, NOT_LISTED))
+                self.assertIsNone(shown["details"]["workflows"][WORKFLOW_AUTO_ADD])
+                self.assertEqual([WORKFLOW_AUTO_ADD], shown["details"]["not_listed"])
+                self.assertNotIn(MARKER_TEXT, json.dumps(shown))
+
+    def test_the_marker_is_normalised_on_the_not_checked_path_too(self):
+        # The table never sends a marker there (linked unreadable + auto-add not listed is
+        # manual), but the not-checked step takes a raw read and must still not pass it through.
+        read = {WORKFLOW_PR: None, WORKFLOW_SUB: True,
+                WORKFLOW_AUTO_ADD: bootstrap_github.WORKFLOW_NOT_LISTED}
+        details = bootstrap_steps.board_workflows_details(read)
+        self.assertNotIn(MARKER_TEXT, json.dumps(details))
+        self.assertEqual({WORKFLOW_PR: None, WORKFLOW_SUB: True, WORKFLOW_AUTO_ADD: None},
+                         details["workflows"])
+        self.assertEqual([WORKFLOW_AUTO_ADD], details["not_listed"])
+
+    def test_a_whole_read_error_lists_all_names_as_null_and_nothing_as_not_listed(self):
+        step = bootstrap_steps.detect_board_workflows(
+            self.root, workflows_world(error=gh_error("HTTP 403: scope")), context(False))
+        details = self.shown(step)["details"]
+        self.assertEqual({WORKFLOW_PR: None, WORKFLOW_SUB: None, WORKFLOW_AUTO_ADD: None},
+                         details["workflows"])
+        self.assertEqual([], details["not_listed"])
+
+    def test_the_other_step_fields_keep_their_values(self):
+        shown = self.shown(board_step(self.root, True, False))
+        self.assertEqual(
+            ("board_workflows", "manual", False, "user_web", False, False, False),
+            (shown["id"], shown["state"], shown["blocking"], shown["actor"],
+             shown["needs_decision"], shown["needs_confirmation"], shown["bypasses_review"]))
+
+    def test_the_report_format_version_stays_2(self):
+        self.assertEqual(2, bootstrap_steps.FORMAT_VERSION)
+
+    def test_result_is_complete_with_manual_settings_when_auto_add_is_off_or_not_listed(self):
+        for auto in (False, NOT_LISTED):
+            with self.subTest(auto=auto):
+                self.assertEqual("complete_with_manual_settings",
+                                 bootstrap_steps._result([board_step(self.root, True, auto)]))
+
+    def test_result_stays_complete_when_linked_is_on_and_auto_add_is_unreadable(self):
+        self.assertEqual("complete",
+                         bootstrap_steps._result([board_step(self.root, True, None)]))
 
 
 BRANCH = "7-chore-bootstrap"
@@ -2633,7 +2927,8 @@ class FirstSyncTest(unittest.TestCase):
 
 DETECTORS = {
     "detect_prerequisites": "prerequisites", "detect_bootstrap_issue": "bootstrap_issue",
-    "detect_project_context": "project_context", "detect_constitution": "constitution",
+    "detect_project_context": "project_context", "detect_project_brief": "project_brief",
+    "detect_constitution": "constitution",
     "detect_roadmap": "roadmap", "detect_github_settings": "github_settings",
     "detect_board_credential": "board_credential", "detect_board_workflows": "board_workflows",
     "detect_pull_request": "pull_request", "detect_merge": "merge",
@@ -2675,7 +2970,7 @@ class SetUpRepositoryRun(ReadingRun):
 class RealDetectorsTest(unittest.TestCase):
     """build_report with every real detector: a wiring mistake must not hide as not_checked."""
 
-    def test_a_set_up_repository_has_no_not_checked_step(self):
+    def set_up_root(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -2690,7 +2985,31 @@ class RealDetectorsTest(unittest.TestCase):
             patcher = mock.patch.object(bootstrap_check.agent_setup, target, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        return root
 
+    def test_the_views_add_no_field_to_the_check_json_and_keep_the_format_version(self):
+        root, run = self.set_up_root(), SetUpRepositoryRun()
+        with mock.patch("sys.stdout"):
+            self.assertEqual(0, bootstrap.main(["github", "--apply"], root=root, run=run,
+                                               is_tty=False))
+        run.board["views"] = [FakeGitHub.view("View 1")]  # the only drift: the views
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            bootstrap.main(["check", "--json"], root=root, run=run, is_tty=False)
+
+        document = json.loads(out.getvalue(), strict=True)
+
+        settings = next(s for s in document["steps"] if s["id"] == "github_settings")
+        self.assertEqual("todo", settings["state"])
+        self.assertEqual("GitHub settings differ (3 change(s))", settings["title"])
+        self.assertEqual(
+            ["id", "title", "state", "blocking", "actor", "needs_decision", "needs_confirmation",
+             "performable", "bypasses_review", "action", "details", "skill_call"], list(settings))
+        self.assertEqual(2, document["format_version"])
+        self.assertEqual(2, bootstrap_steps.FORMAT_VERSION)
+
+    def test_a_set_up_repository_has_no_not_checked_step(self):
+        root = self.set_up_root()
         report = bootstrap_steps.build_report(root, SetUpRepositoryRun(), lambda: None)
 
         self.assertEqual(list(IDS), [step["id"] for step in report["steps"]])
@@ -2901,6 +3220,67 @@ class DocumentedStatusTest(unittest.TestCase):
             self.assertLessEqual(set(step["details"]), details_keys(tables)[step["id"]])
 
 
+class DocumentedStepsTest(unittest.TestCase):
+    """The docs name every step and its real texts (research D12)."""
+
+    def setUp(self):
+        self.doc = BOOTSTRAP_DOC.read_text()
+        self.tables, _, self.example = documented_status()
+        self.readme = (BOOTSTRAP_DOC.parent.parent / "scripts" / "README.md").read_text()
+
+    def test_the_documents_name_the_real_number_of_steps(self):
+        count = len(bootstrap_steps.CATALOGUE)
+        self.assertIn(f"always all {count}, in that order", self.doc)
+        self.assertIn(f"with all\n{count} steps", self.readme)
+
+    def test_the_step_anchors_list_names_every_step_and_its_doc(self):
+        start = self.doc.index("### Step anchors")
+        section = self.doc[start:self.doc.index("\n### ", start + 5)]
+        for step_id in IDS:
+            self.assertIn(f"`{step_id}`", section, step_id)
+        self.assertIn("`project_brief`: [Project brief](#project-brief)", section)
+
+    def test_the_example_lists_the_steps_in_report_order_and_shows_the_brief_step(self):
+        ids = [step["id"] for step in self.example["steps"]]
+        self.assertIn("project_brief", ids)
+        self.assertEqual(sorted(ids, key=IDS.index), ids)
+        self.assertEqual("project_brief", self.example["next_step"])
+
+    def test_the_example_skill_calls_are_the_engines(self):
+        brief = bootstrap_steps.BRIEF_CALL
+        sections = ", ".join(bootstrap_steps.CONSTITUTION_SECTIONS)
+        short = "Scope boundaries, Spec-driven development, ..., Dev environment"
+        constitution = bootstrap_steps.CONSTITUTION_CALL.format(approvals=0, sections=short)
+        self.assertNotEqual(short, sections)
+        calls = {step["id"]: step["skill_call"] for step in self.example["steps"]
+                 if step["skill_call"]}
+        self.assertEqual({"slash": f"/project-brief {brief}", "dollar": f"$project-brief {brief}"},
+                         calls["project_brief"])
+        self.assertEqual({"slash": f"/speckit-constitution {constitution}",
+                          "dollar": f"$speckit-constitution {constitution}"},
+                         calls["constitution"])
+
+    def test_the_example_brief_step_matches_the_engine(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ctx = bootstrap_steps.RepositoryContext("main", False, "abc")
+            step = dataclasses.asdict(bootstrap_steps.detect_project_brief(Path(directory), ctx))
+        shown = next(s for s in self.example["steps"] if s["id"] == "project_brief")
+        for key in ("title", "state", "actor", "action", "details"):
+            self.assertEqual(step[key], shown[key], key)
+
+    def test_the_skill_call_row_names_the_brief_step_and_the_brief(self):
+        cell = self.tables["Step fields"]["skill_call"]
+        self.assertIn("`project_brief`", cell)
+        self.assertNotIn("project description", cell)
+
+    def test_the_brief_is_in_the_pull_request_file_list_and_the_stop_list(self):
+        flat = " ".join(self.doc.split())
+        self.assertIn("commits `project-context.toml`, the project brief, the constitution and "
+                      "`ROADMAP.md` by name", flat)
+        self.assertIn("what the brief, the constitution or the roadmap decides", flat)
+        self.assertIn("the project brief, the constitution and the roadmap (it stops there", flat)
+
+
 class ReportTest(unittest.TestCase):
     """build_report(root, run, remote_default) -> dict (contracts/check-json.md, data-model.md)."""
 
@@ -2948,6 +3328,14 @@ class ReportTest(unittest.TestCase):
             bootstrap_github, "repository_name", return_value=REPO)
         self.repository_name = patcher.start()
         self.patchers.append(patcher)
+        self.patch_owner(None)
+
+    def patch_owner(self, kind):
+        """Stand in for the one owner-kind read; returns the mock to check its calls."""
+        patcher = mock.patch.object(bootstrap_github, "read_owner_type", return_value=kind)
+        reader = patcher.start()
+        self.patchers.append(patcher)
+        return reader
 
     def record(self, name, answer):
         def call(*args, **kwargs):
@@ -2958,7 +3346,27 @@ class ReportTest(unittest.TestCase):
     def build(self, run=None, remote_default=lambda: None):
         return bootstrap_steps.build_report(self.root, run or Scripted(), remote_default)
 
-    def test_the_document_has_the_contract_shape_with_all_eleven_steps_in_order(self):
+    def test_the_owner_kind_is_read_once_and_passed_to_the_credential_detector(self):
+        self.fake_world(ctx=context(False))
+        reader = self.patch_owner("Organization")
+
+        report = self.build()
+
+        reader.assert_called_once_with("acme", mock.ANY)
+        (args, kwargs), = self.calls["detect_board_credential"]
+        self.assertEqual("Organization", kwargs["owner_type"])
+        self.assertEqual(2, report["format_version"])
+
+    def test_no_owner_read_without_a_repository(self):
+        self.fake_world(ctx=context(False))
+        reader = self.patch_owner("Organization")
+        self.repository_name.side_effect = ValueError("no repository")
+
+        self.build()
+
+        reader.assert_not_called()
+
+    def test_the_document_has_the_contract_shape_with_all_twelve_steps_in_order(self):
         self.fake_world(ctx=context(False, default="trunk"))
 
         report = self.build()
@@ -2966,7 +3374,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(
             ["format_version", "result", "next_step", "bootstrap_merged", "default_branch",
              "steps", "commands"], list(report))
-        self.assertEqual(1, report["format_version"])
+        self.assertEqual(2, report["format_version"])
         self.assertEqual((False, "trunk"), (report["bootstrap_merged"], report["default_branch"]))
         self.assertEqual(list(IDS), [step["id"] for step in report["steps"]])
         self.assertEqual(
@@ -3030,6 +3438,12 @@ class ReportTest(unittest.TestCase):
 
         self.assertEqual("constitution", report["next_step"])
         self.assertEqual("incomplete", report["result"])
+
+    def test_next_step_is_the_brief_after_the_context_while_neither_brief_nor_constitution_exists(self):
+        self.fake_world(states={"project_brief": "todo", "constitution": "todo",
+                                "roadmap": "todo"})
+
+        self.assertEqual("project_brief", self.build()["next_step"])
 
     def test_an_unreadable_blocking_step_is_the_next_step(self):
         # research D11: "It counts as the next step when it is the first unfinished one"
@@ -3124,7 +3538,7 @@ class ReportTest(unittest.TestCase):
         report = self.build()
 
         steps = {step["id"]: step for step in report["steps"]}
-        self.assertEqual(11, len(steps))
+        self.assertEqual(12, len(steps))
         for step_id in ("bootstrap_issue", "github_settings", "board_credential", "pull_request",
                         "merge", "first_sync"):
             self.assertEqual("not_checked", steps[step_id]["state"], step_id)
@@ -3204,6 +3618,32 @@ class ReportTest(unittest.TestCase):
         for step_id in self.GITHUB_STEPS:
             self.assertEqual("Install gh and log in.", steps[step_id]["action"]["text"], step_id)
             self.assertEqual("gh auth login", steps[step_id]["action"]["command"], step_id)
+
+    def assert_board_workflows_unread(self, step):
+        self.assertEqual("not_checked", step["state"])
+        self.assertEqual(dict.fromkeys(bootstrap_github.BOARD_WORKFLOWS),
+                         step["details"]["workflows"])
+        self.assertEqual([], step["details"]["not_listed"])
+
+    def test_unusable_gh_still_lists_the_three_board_workflows_as_unread(self):
+        self.fake_world()
+        self.patch("detect_prerequisites", return_value=bootstrap_steps.make_step(
+            "prerequisites", "todo", "gh is not installed or not logged in: x",
+            action=bootstrap_steps.action("Install gh and log in.", "gh auth login",
+                                          "docs/bootstrap.md#prerequisites")))
+
+        steps = {s["id"]: s for s in self.build()["steps"]}
+
+        self.assert_board_workflows_unread(steps["board_workflows"])
+
+    def test_a_board_workflows_detector_error_still_lists_the_three_workflows_as_unread(self):
+        self.fake_world()
+        self.patch("detect_board_workflows",
+                   side_effect=bootstrap_github.CommandError("gh: boom"))
+
+        steps = {s["id"]: s for s in self.build()["steps"]}
+
+        self.assert_board_workflows_unread(steps["board_workflows"])
 
     def test_an_unresolvable_repository_keeps_the_generic_rerun_action(self):
         self.fake_world()
@@ -3290,7 +3730,7 @@ class ReportTest(unittest.TestCase):
 
     SECTIONS = ("Scope boundaries, Spec-driven development, Traceable work tracking, "
                 "Git workflow, Merge gates, Team-decision rules, Security principle, "
-                "Quality gate, Technology baseline, Dev environment")
+                "Quality gate, Automated enforcement, Technology baseline, Dev environment")
 
     def write_context(self, description="A to-do app for small teams.", approvals=2):
         text = CONTEXT.format(approvals=approvals).replace(
@@ -3307,15 +3747,23 @@ class ReportTest(unittest.TestCase):
 
         constitution = (
             'Required approvals: 2. Cover each of these principles or sections by name: '
-            f'{self.SECTIONS}. Read the project name and description from `project-context.toml`. '
-            'Draft a first version.')
-        roadmap = ('Read the project name and description from `project-context.toml`. '
-                   'Draft a first version with one entry.')
+            f'{self.SECTIONS}. Read the project name from `project-context.toml` and the project '
+            'brief from `project-brief.md`: take the Technology baseline, Dev environment and '
+            'Quality gate from its Starting choices. In your summary, list anything you add that '
+            'is not in the brief as your assumption. Draft a first version.')
+        roadmap = ('Read the project name from `project-context.toml`. Draft a first version '
+                   'with one entry from the constitution and `project-brief.md` when it exists.')
         self.assertEqual({"slash": f"/speckit-constitution {constitution}",
                           "dollar": f"$speckit-constitution {constitution}"},
                          calls["constitution"])
         self.assertEqual({"slash": f"/roadmap-write {roadmap}",
                           "dollar": f"$roadmap-write {roadmap}"}, calls["roadmap"])
+
+    def test_the_brief_step_carries_both_forms_of_its_skill_call(self):
+        call = "Ask me the project questions and write project-brief.md."
+
+        self.assertEqual({"slash": f"/project-brief {call}", "dollar": f"$project-brief {call}"},
+                         self.skill_calls()["project_brief"])
 
     def test_the_skill_calls_hold_no_placeholder(self):
         for step_id, call in self.skill_calls(approvals=0).items():
@@ -3326,12 +3774,12 @@ class ReportTest(unittest.TestCase):
     def test_the_skill_call_is_null_on_every_other_step(self):
         calls = self.skill_calls()
 
-        self.assertIsNotNone(calls["constitution"])
-        self.assertIsNotNone(calls["roadmap"])
-        self.assertEqual({step_id: None for step_id in IDS if step_id not in
-                          ("constitution", "roadmap")},
+        with_call = ("project_brief", "constitution", "roadmap")
+        for step_id in with_call:
+            self.assertIsNotNone(calls[step_id], step_id)
+        self.assertEqual({step_id: None for step_id in IDS if step_id not in with_call},
                          {step_id: call for step_id, call in calls.items()
-                          if step_id not in ("constitution", "roadmap")})
+                          if step_id not in with_call})
 
     def test_the_skill_call_is_null_while_project_context_is_not_valid(self):
         cases = {"missing": None, "invalid": "[project]\nname = 1\n"}
@@ -3372,6 +3820,10 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(
             None, next(s for s in escaped["steps"] if s["id"] == "merge")["skill_call"])
 
+    def test_the_constitution_sections_include_automated_enforcement(self):
+        self.assertIn("Automated enforcement", bootstrap_steps.CONSTITUTION_SECTIONS)
+        self.assertIn("- **Automated enforcement:**", BOOTSTRAP_DOC.read_text())
+
     def test_the_engines_section_list_names_the_sections_of_the_documented_constitution(self):
         text = BOOTSTRAP_DOC.read_text()
         section = text.split("\n## Constitution\n")[1].split("\n## ")[0]
@@ -3411,7 +3863,7 @@ class ReportTest(unittest.TestCase):
             ("python3 scripts/bootstrap.py start --no-input --report-exit --agents",
              ["claude", "copilot", "codex"]),
             (commands["agents_prefix"], commands["agents_values"]))
-        self.assertEqual(1, self.build()["format_version"])
+        self.assertEqual(2, self.build()["format_version"])
 
     def test_commands_the_skill_does_not_reserve_go_to_agent_after_yes(self):
         for command in ("git remote -v", "gh repo set-default acme/widgets",
@@ -3614,6 +4066,272 @@ class ReportTest(unittest.TestCase):
                          bootstrap_steps.escape_report(self.build())["commands"])
 
 
+APP_ID = bootstrap_github.APP_SECRETS[0]
+APP_KEY = bootstrap_github.APP_SECRETS[1]
+TOKEN = bootstrap_github.TOKEN_SECRET
+GUIDE = "docs/bootstrap.md#board-credentials"
+APP_LINK = ("https://github.com/organizations/acme/settings/apps/new?name=widgets%20board"
+            "&url=https://github.com/acme/widgets&public=false&webhook_active=false"
+            "&issues=read&organization_projects=write")
+APP_TEXT = ("Create the board's GitHub App from the link in details, or, if your organization "
+            "already has it, add this repository to its installation. Then set its two secrets "
+            "in a separate terminal: the App ID command below, and the key command with the "
+            "downloaded key file's path added at the end.")
+REVOKE = ("revoke the token on GitHub (Settings, Developer settings, Personal access tokens), "
+          "then delete the PROJECT_BOARD_TOKEN secret")
+UNKNOWN_HINT = ("On an organization, a GitHub App is the safer choice (see the doc link); the "
+                "classic token is for a personal account.")
+SET_APP_ID = "gh secret set PROJECT_STATUS_APP_ID -R acme/widgets"
+SET_KEY = "gh secret set PROJECT_BOARD_APP_PRIVATE_KEY -R acme/widgets < "
+USER_TEXT = ("Add a classic token to sync the board; it is skipped until then. A GitHub App "
+             "cannot reach a board owned by a personal account.")
+APP_ON_USER_TEXT = ("Board sync fails while the App secrets are set, because they take "
+                    "precedence over a token. Delete both: the command below, then the same for "
+                    "PROJECT_STATUS_APP_ID. Then use a classic token, or move the repository and "
+                    "board to an organization.")
+
+
+class OwnerAwareBoardCredentialTest(unittest.TestCase):
+    """Every row of the `board_credential` table in contracts/credential-output.md."""
+
+    def detect(self, secrets, owner_type, **world):
+        return bootstrap_steps.detect_board_credential(
+            REPO, secret_world(secrets, **world), owner_type=owner_type, project_name="widgets")
+
+    def assert_step(self, step, state, title, text, command, doc=GUIDE):
+        self.assertEqual(("board_credential", state, title), (step.id, step.state, step.title))
+        if text is None:
+            self.assertIsNone(step.action)
+            return
+        self.assertEqual({"text": text, "command": command, "doc": doc}
+                         | ({"key_command": step.action["key_command"]}
+                            if "key_command" in step.action else {}), step.action)
+
+    def test_organization_with_nothing_recommends_the_app(self):
+        step = self.detect(["UNRELATED"], "Organization")
+
+        self.assert_step(
+            step, "optional",
+            "Board credential not configured (optional; a GitHub App is recommended)",
+            APP_TEXT, SET_APP_ID)
+        self.assertEqual(SET_KEY, step.action["key_command"])
+        self.assertEqual({"secrets": [], "owner_type": "Organization", "recommended": "app",
+                          "app_registration_url": APP_LINK}, step.details)
+
+    def test_organization_with_a_token_only_is_done_and_recommends_the_app(self):
+        step = self.detect([TOKEN], "Organization")
+
+        self.assert_step(
+            step, "done",
+            "Board credential: PROJECT_BOARD_TOKEN configured; a GitHub App is recommended",
+            "Optional: switch to a GitHub App (short-lived tokens, not tied to your personal "
+            f"account). {APP_TEXT} Then {REVOKE}.", SET_APP_ID)
+        self.assertEqual(SET_KEY, step.action["key_command"])
+        self.assertEqual({"secrets": [TOKEN], "owner_type": "Organization", "recommended": "app",
+                          "app_registration_url": APP_LINK}, step.details)
+
+    def test_organization_with_the_app_is_done_with_no_action(self):
+        step = self.detect([APP_ID, APP_KEY], "Organization")
+
+        self.assert_step(step, "done", "Board credential: GitHub App configured", None, None)
+        self.assertEqual({"secrets": [APP_ID, APP_KEY], "owner_type": "Organization",
+                          "recommended": "app"}, step.details)
+
+    def test_organization_with_both_says_the_token_is_unused_and_lists_it(self):
+        step = self.detect([APP_ID, APP_KEY, TOKEN], "Organization")
+
+        self.assert_step(
+            step, "done",
+            "Board credential: GitHub App configured; PROJECT_BOARD_TOKEN is unused",
+            f"The GitHub App is used. {REVOKE[0].upper()}{REVOKE[1:]}.",
+            "gh secret delete PROJECT_BOARD_TOKEN -R acme/widgets")
+        self.assertNotIn("key_command", step.action)
+        self.assertEqual([APP_ID, APP_KEY, TOKEN], step.details["secrets"])
+        self.assertNotIn("app_registration_url", step.details)
+
+    def test_personal_account_with_nothing_explains_why_a_token(self):
+        step = self.detect([], "User")
+
+        self.assert_step(step, "optional", "Board credential not configured (optional)",
+                         USER_TEXT, "gh secret set PROJECT_BOARD_TOKEN -R acme/widgets")
+        self.assertEqual({"secrets": [], "owner_type": "User", "recommended": "token"},
+                         step.details)
+
+    def test_personal_account_with_a_token_is_done_with_no_action(self):
+        step = self.detect([TOKEN], "User")
+
+        self.assert_step(step, "done", "Board credential: PROJECT_BOARD_TOKEN configured",
+                         None, None)
+        self.assertEqual({"secrets": [TOKEN], "owner_type": "User", "recommended": "token"},
+                         step.details)
+
+    def test_personal_account_with_the_app_or_both_must_delete_the_app_secrets(self):
+        for secrets in ([APP_ID, APP_KEY], [APP_ID, APP_KEY, TOKEN]):
+            with self.subTest(secrets=secrets):
+                step = self.detect(secrets, "User")
+
+                self.assert_step(
+                    step, "optional",
+                    "Board credential: GitHub App configured, but it cannot reach a board owned "
+                    "by a personal account", APP_ON_USER_TEXT,
+                    "gh secret delete PROJECT_BOARD_APP_PRIVATE_KEY -R acme/widgets")
+                self.assertEqual(secrets, step.details["secrets"])
+
+    def test_personal_account_with_one_app_secret_deletes_it(self):
+        step = self.detect([APP_ID], "User")
+
+        self.assert_step(
+            step, "optional",
+            f"Board credential: only {APP_ID} is set, and a GitHub App cannot reach a board "
+            "owned by a personal account",
+            "Delete it; use a classic token for this board.",
+            f"gh secret delete {APP_ID} -R acme/widgets")
+
+    def test_one_app_secret_on_an_organization_is_as_today(self):
+        step = self.detect([APP_KEY], "Organization")
+
+        self.assertEqual("optional", step.state)
+        self.assertEqual(f"Board credential incomplete: only {APP_KEY} is set", step.title)
+        self.assertIsNone(step.action["command"])
+        self.assertNotIn("key_command", step.action)
+        self.assertEqual({"secrets": [APP_KEY], "owner_type": "Organization",
+                          "recommended": "app"}, step.details)
+
+    def test_an_unknown_owner_is_exactly_as_today(self):
+        for secrets, title in (([], "Board credential not configured (optional)"),
+                               ([TOKEN], "Board credential: PROJECT_BOARD_TOKEN configured"),
+                               ([APP_ID, APP_KEY], "Board credential: GitHub App configured"),
+                               ([APP_ID, APP_KEY, TOKEN], "Board credential: GitHub App "
+                                                          "configured")):
+            with self.subTest(secrets=secrets):
+                step = self.detect(secrets, None)
+
+                self.assertEqual(title, step.title)
+                self.assertEqual({"secrets": secrets}, step.details)
+                self.assertFalse(step.action and "key_command" in step.action)
+        self.assertEqual("gh secret set PROJECT_BOARD_TOKEN -R acme/widgets",
+                         self.detect([], None).action["command"])
+
+    def test_an_unknown_owner_with_no_secrets_adds_the_organization_hint_only(self):
+        step = self.detect([], None)
+
+        self.assertEqual("Add a board credential to sync the board; it is skipped until then. "
+                         + UNKNOWN_HINT, step.action["text"])
+        self.assertEqual({"secrets": []}, step.details)
+        self.assertEqual("gh secret set PROJECT_BOARD_TOKEN -R acme/widgets",
+                         step.action["command"])
+        for secrets in ([TOKEN], [APP_ID], [APP_ID, APP_KEY]):
+            with self.subTest(secrets=secrets):
+                step = self.detect(secrets, None)
+                self.assertFalse(step.action and UNKNOWN_HINT in step.action["text"])
+
+    def test_personal_account_titles_never_carry_the_organization_qualifier(self):
+        for secrets in ([], [APP_ID], [APP_ID, TOKEN], [APP_ID, APP_KEY]):
+            with self.subTest(secrets=secrets):
+                run = secret_world(secrets)
+                run.rules[2] = (run.rules[2][0], gh_error("HTTP 403: forbidden"))
+
+                step = bootstrap_steps.detect_board_credential(
+                    REPO, run, owner_type="User", project_name="widgets")
+
+                self.assertNotIn("organization secrets not checked", step.title)
+
+    def test_a_lone_app_secret_is_listed_next_to_the_token(self):
+        for owner_type in ("Organization", None):
+            with self.subTest(owner_type=owner_type):
+                step = self.detect([APP_ID, TOKEN], owner_type)
+
+                self.assertEqual([APP_ID, TOKEN], step.details["secrets"])
+
+    def test_personal_account_with_a_lone_app_secret_and_the_token_still_deletes_the_secret(self):
+        step = self.detect([APP_ID, TOKEN], "User")
+
+        self.assert_step(
+            step, "optional",
+            f"Board credential: only {APP_ID} is set, and a GitHub App cannot reach a board "
+            "owned by a personal account",
+            "Delete it; use a classic token for this board.",
+            f"gh secret delete {APP_ID} -R acme/widgets")
+        self.assertEqual([APP_ID, TOKEN], step.details["secrets"])
+
+    def test_the_unread_organization_qualifier_is_kept_in_the_optional_titles(self):
+        run = secret_world(["UNRELATED"])
+        run.rules[2] = (run.rules[2][0], gh_error("HTTP 403: forbidden"))
+        step = bootstrap_steps.detect_board_credential(
+            REPO, run, owner_type="Organization", project_name="widgets")
+        self.assertEqual("Board credential not configured (optional; a GitHub App is "
+                         "recommended; organization secrets not checked)", step.title)
+        self.assertEqual(1, step.title.count("("))
+
+    def test_not_checked_is_unchanged_whatever_the_owner(self):
+        step = bootstrap_steps.detect_board_credential(
+            REPO, secret_world(secrets_error=gh_error("HTTP 403: forbidden")),
+            owner_type="Organization", project_name="widgets")
+
+        self.assertEqual("not_checked", step.state)
+        self.assertNotIn("key_command", step.action)
+        self.assertNotIn("owner_type", step.details)
+
+    def test_the_commands_quote_the_repository(self):
+        step = bootstrap_steps.detect_board_credential(
+            "ac me/widgets", Scripted((["gh", "secret", "list"], "[]"),
+                                      (["gh", "api"], json.dumps({"secrets": []}))),
+            owner_type="Organization", project_name="widgets")
+
+        self.assertEqual("gh secret set PROJECT_STATUS_APP_ID -R 'ac me/widgets'",
+                         step.action["command"])
+        self.assertEqual("gh secret set PROJECT_BOARD_APP_PRIVATE_KEY -R 'ac me/widgets' < ",
+                         step.action["key_command"])
+
+
+class KeyCommandTest(unittest.TestCase):
+    def test_action_keeps_a_safe_key_command_and_has_none_by_default(self):
+        self.assertNotIn("key_command", bootstrap_steps.action("Do it.", "x", "d"))
+        self.assertEqual("x < ", bootstrap_steps.action("Do it.", "x", "d", key_command="x < ")
+                         ["key_command"])
+
+    def test_action_drops_an_unsafe_key_command_like_an_unsafe_command(self):
+        for kwargs in ({"command": "ok", "key_command": f"x {BIDI}< "},
+                       {"command": f"x {BIDI}", "key_command": "ok < "}):
+            with self.subTest(kwargs):
+                result = bootstrap_steps.action("Do it.", doc="d", **kwargs)
+
+                self.assertNotIn(BIDI, json.dumps(result))
+                self.assertIn(bootstrap_steps.UNSAFE_COMMAND_NOTE, result["text"])
+                self.assertIsNone(result["command"] if BIDI in kwargs["command"]
+                                  else result.get("key_command"))
+
+    def test_escape_report_leaves_key_command_unescaped(self):
+        report = {"steps": [{"id": "board_credential", "title": "t", "details": {},
+                             "action": {"text": "t", "command": "c", "doc": "d",
+                                        "key_command": "gh secret set K -R 'a\\b/c' < "}}]}
+
+        escaped = bootstrap_steps.escape_report(report)
+
+        self.assertEqual("gh secret set K -R 'a\\b/c' < ",
+                         escaped["steps"][0]["action"]["key_command"])
+
+    def test_commands_report_lists_the_key_command_in_user_only_never_agent_after_yes(self):
+        step = bootstrap_steps.make_step(
+            "board_credential", "optional", "t",
+            action=bootstrap_steps.action("t", SET_APP_ID, GUIDE, key_command=SET_KEY))
+
+        commands = bootstrap_steps.commands_report([step], None, "main")
+
+        self.assertEqual([SET_APP_ID, SET_KEY], commands["user_only"])
+        self.assertEqual([], commands["agent_after_yes"])
+
+    def test_commands_report_leaves_out_an_unlistable_key_command(self):
+        step = bootstrap_steps.make_step(
+            "board_credential", "optional", "t",
+            action={"text": "t", "command": SET_APP_ID, "doc": GUIDE,
+                    "key_command": f"x {BIDI}< "})
+
+        commands = bootstrap_steps.commands_report([step], None, "main")
+
+        self.assertEqual([SET_APP_ID], commands["user_only"])
+
+
 BIDI, LRM, ZWSP, BOM = chr(0x202E), chr(0x200E), chr(0x200B), chr(0xFEFF)
 
 
@@ -3662,7 +4380,7 @@ class EscapeReportTest(unittest.TestCase):
             dataclasses.asdict(bootstrap_steps.make_step(
                 "prerequisites", "done", "fine")),
         ]
-        return {"format_version": 1, "result": "incomplete", "next_step": "bootstrap_issue",
+        return {"format_version": 2, "result": "incomplete", "next_step": "bootstrap_issue",
                 "bootstrap_merged": False, "default_branch": hostile, "steps": steps}
 
     SHOWN = "a\\u202eb\\u200e\\u200b\\ufeff\\x1b[2K\\x85\\u2028\\\\x1b"
@@ -3699,9 +4417,9 @@ class EscapeReportTest(unittest.TestCase):
         self.assertEqual("fine", escaped["steps"][1]["title"])
         self.assertIsNone(escaped["steps"][1]["action"])
 
-    def test_the_format_version_stays_one(self):
-        self.assertEqual(1, bootstrap_steps.FORMAT_VERSION)
-        self.assertEqual(1, bootstrap_steps.escape_report(self.report())["format_version"])
+    def test_the_format_version_stays_two(self):
+        self.assertEqual(2, bootstrap_steps.FORMAT_VERSION)
+        self.assertEqual(2, bootstrap_steps.escape_report(self.report())["format_version"])
 
     def test_the_cli_prints_the_escaped_report(self):
         out = io.StringIO()

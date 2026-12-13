@@ -8,8 +8,10 @@ Bootstrap sets up your project's own governance and the GitHub settings the auto
 state is a repository where:
 
 - `project-context.toml` names your project, its GitHub Project board and its required approvals;
+- your project brief, `project-brief.md`, says what you build and why, written through the
+  `project-brief` skill from a few questions;
 - your constitution and `ROADMAP.md` exist, created through the `speckit-constitution` and
-  `roadmap-write` skills;
+  `roadmap-write` skills, from the brief;
 - labels, board fields and the `main` ruleset match what the workflows expect;
 - you can start your first feature with `speckit-specify`.
 
@@ -32,7 +34,9 @@ action. It changes nothing, so run it whenever you are unsure.
 
 ## Quick start
 
-Create your repository from the template and clone it:
+First decide who owns the repository, an organization or your personal account: the board credential
+depends on it, see [Choose the owner](#choose-the-owner). Then create your repository from the
+template and clone it:
 
 ```bash
 # --public makes your code, specs and roadmap visible to everyone. Rulesets need a public
@@ -47,11 +51,13 @@ Work on an issue-backed branch, then run the steps:
 ```bash
 gh issue create --title "CHORE: bootstrap the project" --body "Set up governance and GitHub settings."
 gh issue develop <issue> --base main --name <issue>-chore-bootstrap --checkout
-python3 scripts/bootstrap.py init --description "What the project does" --create-board
+python3 scripts/bootstrap.py init --create-board
 # in your coding agent: run the speckit-constitution skill, then the roadmap-write skill
 # (have each roadmap entry's details ready, see "Roadmap")
 python3 scripts/bootstrap.py github --apply
-gh secret set PROJECT_BOARD_TOKEN       # optional: enables board sync; or the App secrets, see "Board credentials"
+# optional: enables board sync (a classic token, for a personal account; on an organization
+# use the GitHub App, see "Board credentials")
+gh secret set PROJECT_BOARD_TOKEN
 python3 scripts/bootstrap.py            # everything should be ✓ (or – for optional parts)
 git add -A && git commit -m "CHORE: bootstrap the project" && git push -u origin HEAD
 gh pr create --fill
@@ -83,6 +89,38 @@ and commits on untrusted branches. Older clones may still have the removed `post
 with `rm -f .git/hooks/post-checkout .git/hooks/post-merge .git/hooks/post-rewrite`
 (`python3 scripts/agent_setup.py check` fails locally and prints this command while they exist).
 
+### Choose the owner
+
+Decide this before you create the repository: the board belongs to the repository's owner, and a
+board owned by a personal account does not move when the repository does. The toolkit's preferred
+board credential is a GitHub App, which uses short-lived tokens and is not tied to your personal
+account. A GitHub App cannot reach a board owned by a personal account, so the App needs an
+organization to own the repository and the board. You have two choices:
+
+- **An organization (recommended).** Create the repository there and use the GitHub App.
+- **Your personal account.** Create the repository there and use a classic token, the supported
+  fallback (see [Board credentials](#board-credentials)). Nothing pushes you back to the App.
+
+A free organization is enough. A private person can create one in a few minutes, with no company and
+no registration: on GitHub, open your profile picture, choose Your organizations, then New
+organization, pick the Free plan, name it and finish. The organization owns the repository and the
+board, and you stay its owner with full rights. Then use it as `<owner>` in the quick start.
+
+If the repository already exists under your personal account, transfer it: repository Settings,
+Danger Zone, Transfer ownership. Local clones keep working through GitHub's redirect, but point them
+at the new address with `git remote set-url origin <new url>`. A board that already exists under
+your personal account does not move; see [Move to an organization later](#move-to-an-organization-later).
+When `start` reaches the `project_context` step, which creates the board, and a personal account
+owns the repository, it asks once whether to stay or to move first; it is a choice, not a
+blocker.
+
+GitHub Free has two limits. Organization secrets may not reach private repositories, so set the
+secrets per repository there. Rulesets and required reviews need a public repository on GitHub
+Free (see [Prerequisites](#prerequisites)).
+
+The App's key secret is set with a command that needs a macOS, Linux, WSL or Git Bash terminal; in
+PowerShell, set it on GitHub's secrets page.
+
 ## Bootstrap issue
 
 The bootstrap needs an issue and a branch named `<issue>-chore-bootstrap`, because the **Validate
@@ -99,19 +137,20 @@ branch is checked out, or once the bootstrap is merged.
 ## `project-context.toml`
 
 ```bash
-python3 scripts/bootstrap.py init --description "What the project does" --create-board
+python3 scripts/bootstrap.py init --create-board
 ```
 
 `init` takes the owner and project name from the `origin` remote and prompts for the rest in a
 terminal; without one, or with `--yes`, it names the flag for any missing value. The board is
 `--project-number N` for an existing one or `--create-board` for a new empty one. Other flags:
-`--name`, `--owner`, `--required-approvals` (default 0), `--force` (overwrite). The result is
-validated before it is written:
+`--name`, `--owner`, `--required-approvals` (default 0), `--force` (overwrite). `--description` is
+no longer used: the project questions (the `project-brief` skill) replace it, and an old
+`description` line in the file is accepted and ignored. The result is validated before it is
+written:
 
 ```toml
 [project]
 name = "widgets"
-description = "What the project does"
 
 [github_project]
 owner = "acme"
@@ -138,6 +177,28 @@ it) and run
 `required_approvals = 1` keeps the current ruleset. Lowering an existing ruleset to 0 needs
 `bootstrap.py github --apply --allow-weaken`.
 
+## Project brief
+
+Run the `project-brief` skill in your coding agent. It asks seven short questions, one at a time:
+the problem and who has it, what the first usable version does, what is out of scope for now, how
+you will know it works, which language and framework, where it runs, and how strict testing should
+be. Each question offers two suggested answers, **propose something for me** and **not sure yet**,
+and accepts your own words. It then shows the brief and writes `project-brief.md` at the repository
+root only after your yes.
+
+The brief says what you build and why; the constitution, how you work; the roadmap, in what order.
+You never decide which file a fact belongs in: the skill sorts it. Anything the skill proposed
+instead of you is listed under **Assumptions**, and every "not sure yet" under **Open questions**.
+The answers about language, hosting and testing sit under **Starting choices**; the constitution
+skill turns them into the technology baseline, the dev environment and the quality gate, and the
+roadmap skill drafts the first entries from the brief.
+
+Stop at any point: nothing is written before your yes, and asking again starts from the first
+question. To change a written brief, ask the skill; it shows the changed brief and writes it after
+your yes. The brief is committed with the bootstrap pull request (see
+[One bootstrap pull request](#one-bootstrap-pull-request)). A repository whose constitution already
+exists skips this step.
+
 ## Constitution
 
 Run the `speckit-constitution` skill and give it the `required_approvals` number, so its approval
@@ -162,6 +223,8 @@ Gates" section):
 - **Security principle:** when a change needs documented security review (authentication,
   permissions, data access, secrets, IAM); authorization is enforced server-side.
 - **Quality gate:** the automated tests, coverage minimums and checks your project actually needs.
+- **Automated enforcement:** every rule that a script, hook or CI check can enforce is one, and
+  prose is kept for rules that need judgment; the toolkit's rule map records which is which.
 - **Technology baseline:** the languages, frameworks and tools the project uses, which the agents
   check changes against.
 - **Dev environment:** where changes are deployed and tried out before release.
@@ -201,6 +264,7 @@ an open planning issue and Phase 1; a `needs-info` entry gets only an Epic label
 python3 scripts/bootstrap.py github            # preview: one line per planned change
 python3 scripts/bootstrap.py github --apply    # make the changes
 python3 scripts/bootstrap.py github --check    # change nothing; exit 1 if anything differs
+python3 scripts/bootstrap.py github --check --no-board  # same, without the board and credential report (CI)
 ```
 
 It reads `project-context.toml` (run `init` first). Exit codes: 0 done or nothing to do, 1 drift under
@@ -209,6 +273,15 @@ It reads `project-context.toml` (run `init` first). Exit codes: 0 done or nothin
 - **Labels:** the toolkit's issue and override labels, created or updated.
 - **Board:** the `Status` options (`Backlog`, `Planned`, `In progress`, `In review`, `Done`), the
   `Roadmap order` field and the repository link. A fresh board's `Todo` and `In Progress` are renamed.
+- **Board views:** two views, created last so a refused view call cannot stop the other settings.
+  They keep Epics and Phases from being mixed in one Done column: `Epics`, a board with columns by
+  `Status`, cards sorted by `Roadmap order`, filtered by `label:Epic`, showing Title, Assignees and
+  Sub-issues progress; and `Phases`, a table filtered by `label:Story` and grouped by Parent issue,
+  showing Title, Assignees, Status and Linked pull requests.
+  A view is recognised by its name (case is ignored): an existing `Epics` or `Phases` is never changed
+  or duplicated, whatever its settings. GitHub's default view `View 1` is deleted when the board has
+  it untouched (a table with no filter, sort or grouping) and every other view is `Epics` or `Phases`,
+  so only `Epics` and `Phases` remain. No other view is renamed, changed or deleted.
 - **Ruleset** `Default branch protection`: no deletion or force pushes, a pull request with
   `required_approvals` approvals, and the required checks. An existing ruleset keeps its other
   settings. With 2 or more approvals, stale approvals are dismissed when new commits are pushed.
@@ -224,10 +297,45 @@ on with 2 or more approvals and otherwise left as it is. When the ruleset has `b
 command prints a `Note:`, because anyone or any App listed there can merge around the review
 requirement.
 
+The ruleset also requires branches to be up to date with `main` before they merge, so a branch
+that is behind must be updated first. For a repository that already has the ruleset, an admin runs
+`python3 scripts/bootstrap.py github --apply` once to turn it on; `--check` reports it as drift until
+then, and `--allow-weaken` never turns it off.
+
+**YAML and JSON format** (a job in the Toolkit workflow) runs Prettier over every tracked YAML and JSON
+file, except those in `.prettierignore` (the JSON that Spec Kit writes). Add your own entries to
+`.prettierignore` for files you do not want formatted. The check is in the ruleset's required checks:
+Once the job is on `main`, an admin runs `python3 scripts/bootstrap.py github --apply`; until then
+the "Default branch ruleset" check reports drift.
+
 Details are in [scripts/README.md](../scripts/README.md#bootstrappy). It only reports secrets and
 variables (a missing board credential is a warning, not drift). Run `github --apply` **before**
 opening the bootstrap pull request: the ruleset then applies to that pull request, so with 1 or more
 approvals you need a second person to approve it.
+
+The command prints two notes about views. They are never changes and never make `--check` fail.
+After an apply that creates `Epics` while another view stays before it (a view the apply does not
+delete), the first note asks you to drag `Epics` to the first tab so the board opens on it. GitHub
+does not show the order of a board's tabs, so an `Epics` that already exists never gets this note.
+After an apply that creates a view without a column or setting the board did not return, a second
+note names the view and what is missing; add it in the view's settings. Both are printed after
+`Applied N change(s).`. `start` leaves them out of its preview and prints them after
+`Done: github_settings: …`.
+
+If GitHub refuses a view call (for example the token lacks the `project` scope: run
+`gh auth refresh -s project`), the command fails naming the views, after the other settings are made.
+After `gh auth refresh -s project`, running `github --apply` again is usually enough: it creates only
+what is missing. Otherwise create the views by hand in the board's UI:
+
+1. `Epics`: add a view, choose **Board**, name it `Epics`. In its settings set the filter to
+   `label:Epic`, group columns by `Status` (the default for a board), sort by `Roadmap order`, and show
+   Sub-issues progress and Assignees on the cards.
+2. `Phases`: add a view, choose **Table**, name it `Phases`. Set the filter to `label:Story`, group by
+   `Parent issue`, and show Title, Assignees, Status and Linked pull requests.
+3. Drag `Epics` to the first tab and delete `View 1`. An untouched `View 1` is deleted by the next
+   `github --apply` anyway.
+
+Run `python3 scripts/bootstrap.py github --check` again: it reports no `Views:` line.
 
 One board setting cannot be changed through the API: open the board's **Workflows**, enable "Pull
 request linked to issue" and set Status to `In review`. The command prints this as a manual step
@@ -254,16 +362,19 @@ Set the repository to this repository and the filter to `is:issue is:open`. GitH
 and change `is:issue,pr` to `is:issue`, because a pull request with `Closes #n` already moves its issue. The free
 plan limits the number of auto-add workflows. The API can read whether the workflow is on but cannot
 set it, and the toolkit's query does not return its repository or filter, so enabling it and
-choosing the filter are manual steps. `bootstrap.py github` and `check` do not report this workflow
-yet (roadmap entry 011). Existing issues are not added all at once: each is added only when it is
-next updated.
+choosing the filter are manual steps. `bootstrap.py github` and `check` report whether
+"Auto-add to project" is on, give a to-do when it is off or not found in the board's list, and say
+when it could not be read; they never check its repository or filter. Existing issues are not
+added all at once: each is added only when it is next updated.
 
 ## Board credentials
 
 No token is required. The workflows that update the GitHub Project board (`sync-roadmap-issues`,
 `sync-phase-issues`, `sync-project-status`) work without a board credential: board sync is skipped with
 a notice and issues are still synced. To enable board sync, configure one of the two credentials
-below. Issue writes always use the workflow's own `GITHUB_TOKEN`; the board credential is used only
+below: a GitHub App is preferred when an organization owns the repository, and a classic token is
+the fallback and the only option for a personal account (see [Choose the owner](#choose-the-owner)).
+Issue writes always use the workflow's own `GITHUB_TOKEN`; the board credential is used only
 for the board. The board owner (`github_project.owner`) must match the repository owner for both
 credentials (case-insensitive). On GitHub Free, organization secrets may not be available to
 private repositories; repository secrets always work.
@@ -282,6 +393,14 @@ For the classic token, `check` supplies the command in the `board_credential` st
 another repository cannot set the secret there. The coding agent shows that command and never
 builds it itself.
 
+For the App, the step's `action.command` is the same kind of command for `PROJECT_STATUS_APP_ID`
+(paste the Client ID shown on the App's page), and `action.key_command` is
+`gh secret set PROJECT_BOARD_APP_PRIVATE_KEY -R <owner>/<repo> < `, which ends there on purpose: add
+the downloaded key file's path (drag the file into the terminal). A key is several lines, so it is
+read from the file and not typed at a prompt. The command works in a macOS, Linux, WSL or Git Bash
+terminal; in PowerShell, or without a terminal, set the secret on GitHub's secrets page. `check` lists it in `commands.user_only`,
+and a coding agent never completes or runs it.
+
 All credentials the toolkit can use:
 
 | Secret                                                              | Used by                        | Credential and scopes                                                       |
@@ -289,6 +408,73 @@ All credentials the toolkit can use:
 | `PROJECT_STATUS_APP_ID`, `PROJECT_BOARD_APP_PRIVATE_KEY` (optional) | The three board sync workflows | GitHub App: Issues read, organization Projects write                        |
 | `PROJECT_BOARD_TOKEN` (optional)                                    | The three board sync workflows | Classic PAT: `project`, plus `repo` (`public_repo` for a public repository) |
 | `RULESET_CHECK_TOKEN` (optional)                                    | The `Ruleset check` workflow   | Fine-grained PAT, see below                                                 |
+
+### GitHub App or classic token
+
+| | GitHub App (organization board) | Classic token |
+| --- | --- | --- |
+| Acts as | The App, not a person | You, with your own rights |
+| Lifetime | Installation tokens last up to an hour; the private key stays until you delete it | Until you revoke it or it expires |
+| Reach | Organization Projects: write covers every Project of the organization; Issues: read covers every repository the App is installed on (choose "Only select repositories"); each token is scoped to this repository by name | Every Project and repository your account can reach, within its scopes (`repo` is read and write) |
+| If it leaks | Whoever holds the key can make tokens with the App's two permissions, on everything it is installed on, until you delete the key | An attacker acts as you on everything its scopes reach until you revoke it |
+| Works for | An organization-owned repository and board | Any owner; the only option for a personal account |
+
+If both credentials are set, the GitHub App is used. The App is the safer choice and the one the
+toolkit recommends where it works; the token stays supported.
+
+### Organization board (GitHub App)
+
+Use this when an organization owns the repository and the board. The `check` report gives you the
+registration link in `details.app_registration_url`, with the App's name and its permissions
+already filled in, and the two secret commands described above. It reads secret names only, never
+their values.
+
+1. Open the link and create the App. The suggested name is based on your project; App names are
+   unique on GitHub, so change it if it is taken. The form asks for repository Issues: read and
+   organization Projects: write and nothing else, with no webhook.
+2. On the App's page, follow the "generate a private key" link in the banner at the top (or scroll
+   to **Private keys**) and click **Generate a private key**. Your browser downloads it; do not
+   open it or share it.
+3. Install the App on your organization with "Only select repositories" and choose this repository.
+   "All repositories" would widen Issues: read to every repository of the organization. The token is
+   requested for the repository by name, so the repository must be in the installation.
+4. In a separate terminal window, set the two secrets with the commands from `check`, or on the
+   repository's Settings → Secrets and variables → Actions page. `PROJECT_STATUS_APP_ID` gets the
+   App's Client ID (the first command asks "Paste your secret"); for the key command, add the key
+   file's path at the end.
+5. Run `python3 scripts/bootstrap.py check` and see that the credential is configured, then delete
+   the downloaded key file and empty the trash. The workflows read the key only from the secret. A
+   new key can be generated on the App's page whenever one is needed.
+
+One App serves the whole organization. For a second repository, add it to the existing installation
+("Only select repositories") instead of creating another App. Set the secrets as organization
+secrets limited to selected repositories, when your plan lets them reach the repository; otherwise
+set them per repository, with a newly generated key.
+
+Everyone who can push to any repository that holds the key can use it for all of them, so use a
+separate App when repositories have different collaborators or hold private issues.
+
+The App needs only repository permission Issues: read and organization permission Projects: write
+(GitHub also always grants Metadata: read), because the workflows read the repository with
+`GITHUB_TOKEN`. Both secrets are needed: with only
+one, the workflows do not use the App and silently fall back to `PROJECT_BOARD_TOKEN` or skip board
+sync (`bootstrap.py github` warns). Tokens are scoped to this repository by name, taken from
+`GITHUB_REPOSITORY` (a scheduled run has no event repository), so a scheduled run does not get a
+token for every repository of the installation.
+
+### Personal-account board (classic token)
+
+```bash
+gh secret set PROJECT_BOARD_TOKEN   # paste the token when prompted
+```
+
+Create your own classic PAT with `project`, plus `repo` (private repository) or `public_repo`
+(public one), and set an expiry. The board stays owned by the repository owner, because the code
+requires `github_project.owner` to be the repository owner. A classic PAT is not limited to one
+repository: `repo` gives read and write on every repository you can access, private ones included,
+with your own rights. Rotate the token before it lapses. The PAT is never printed and is passed to
+scripts only through the environment. Teams relying on required reviews should read
+[Teams relying on required reviews](#the-ruleset-check-token-and-what-a-leak-exposes).
 
 GitHub Apps and fine-grained PATs cannot write to Projects owned by a personal account (which the
 board sync workflows need) or read a private one (per GitHub's documentation; not tested live). A
@@ -298,49 +484,66 @@ for a private repository, `public_repo` for a public one. Classic scopes cannot 
 reading: `repo` grants read and write, and `public_repo` grants write to public repositories. The classic PAT needs no other scope: `read:org` is not
 required for a personal-account board.
 A fine-grained PAT with the organization's Projects permission also works for an organization
-board, but the App is preferred. If both credentials are set, the GitHub App is used.
+board, but the App is preferred. If a personal-account repository has the App secrets set, they
+take precedence over the token and cannot reach the board, so board sync fails; `check` warns, and
+deleting the App secrets restores board sync with the token.
+
+### Switch from the token to the App
+
+On an organization, set the App up as above, then revoke the token on GitHub (Settings, Developer
+settings, Personal access tokens), then delete the PROJECT_BOARD_TOKEN secret:
+`gh secret delete PROJECT_BOARD_TOKEN -R <owner>/<repo>`. Deleting the secret alone does not revoke
+the token, which stays valid until it expires. With both set, the App is used and `check` says the
+token is unused.
+
+### Move to an organization later
+
+A board owned by your personal account does not move with the repository, so after a transfer
+(see [Choose the owner](#choose-the-owner)) create a new board under the organization and point the
+project at it:
+
+1. `gh project create --owner <org> --title <name>`.
+2. Change `github_project.owner` and `github_project.number` in `project-context.toml`, in a
+   reviewed pull request.
+3. After it merges, run `python3 scripts/bootstrap.py github --apply`, which sets up the new board's
+   fields and views (it never creates a board itself).
+
+Then set up the App as above and, once it works, revoke the classic token on GitHub (Settings, Developer
+settings, Personal access tokens), then delete the PROJECT_BOARD_TOKEN secret.
+
+### The ruleset check token, and what a leak exposes
 
 `RULESET_CHECK_TOKEN` is separate from the board credentials. The `Ruleset check` workflow
 ([ci-and-conventions.md](ci-and-conventions.md#github-workflows)) passes it as `GH_TOKEN` to
-`python3 scripts/bootstrap.py github --check`, which reads every GitHub setting `bootstrap.py github`
-manages (labels, the Project board, the default-branch ruleset and the fork pull request approval
-policy) and changes none. The workflow's own token lacks Administration read and owner-level Projects
-read. The supported token is a fine-grained PAT limited to this repository, whose owner is a
-repository admin (the fork pull request approval call needs Administration read). It is read-only
-and needs, per call:
+`python3 scripts/bootstrap.py github --check --no-board`, which reads the labels, the default-branch
+ruleset and the fork pull request approval policy and changes none. `--no-board` (valid only with
+`--check`) skips the Project board and the credential report, so the token needs no Projects, Secrets
+or Variables access. The workflow's own token lacks Administration read. The supported token is a
+fine-grained PAT limited to this repository, whose owner is a repository admin (the fork pull request
+approval call needs Administration read). It is read-only and needs, per call:
 
-| Call                                                                                             | Fine-grained PAT (this repository) | Classic PAT    |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------- | -------------- |
-| Rulesets: `GET repos/<repo>/rulesets`                                                            | Metadata read                      | `repo`         |
-| Fork pull request approval: `GET repos/<repo>/actions/permissions/fork-pr-contributor-approval` | Administration read                | `repo`         |
-| Labels: `gh label list`                                                                          | Issues read                        | `repo`         |
-| Project board (GraphQL); a public personal-account board needed none in testing (see below)      | organization Projects read         | `read:project` |
-| Secret and variable names (optional): `gh secret list`, `gh variable list`                      | Secrets read, Variables read       | `repo`         |
+| Call                                                                                             | Fine-grained PAT (this repository) |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------- |
+| Rulesets: `GET repos/<repo>/rulesets`                                                            | Metadata read                      |
+| Fork pull request approval: `GET repos/<repo>/actions/permissions/fork-pr-contributor-approval` | Administration read                |
+| Labels: `gh label list`                                                                          | Issues read                        |
 
-Without Secrets read and Variables read, `--check` prints `Warning: cannot read secret names` and
-`Warning: cannot read variable names` lines; they do not change the exit code.
-
-**Limitation: classic tokens and private personal-account boards.** A classic PAT has no read-only
-repository scope: `repo` is a write-capable credential of the token's owner. A public
-personal-account board was read by the fine-grained token without any Projects permission. A private
-personal-account board cannot be read by a fine-grained token (see above; not tested live) and would
-need a classic PAT (`read:project` plus `repo`), so it cannot be checked with a read-only token. For
-that case either do not set the secret (the check skips with a notice), or accept that pull request
-code from anyone with push access runs with an owner-level credential. That is not recommended. The
-limitation is expected to be addressed by roadmap entry 005 (GitHub App as the preferred board
-credential); this workflow may move to that credential then.
+Run without `--no-board`, `--check` also reads the Project board (organization Projects read, or
+`read:project` for a classic PAT) and the secret and variable names (Secrets read, Variables read;
+without them it prints `Warning: cannot read secret names` and `Warning: cannot read variable
+names`, which do not change the exit code). The workflow does neither. A classic PAT has no read-only
+repository scope (`repo` is write-capable on every repository its owner can reach), so do not use one
+here. Give the fine-grained token an expiry; when it expires the check fails with exit 2 until you
+replace it.
 
 The check runs only for pushes and for pull requests from this repository that Dependabot did not
 open; fork and Dependabot pull requests are skipped by an explicit condition, with a notice. It also
 skips with a notice when the secret is unset. On a pull request from the same repository, the pull
 request's own scripts run with the secret in the environment, which is why the supported token is
-read-only and limited to this repository. Metadata read, Administration read and Issues read (plus
-the optional Secrets read and Variables read) were enough in a live run of
-`bootstrap.py github --check` against this repository's public personal-account board. The private
-board case and organization-owned boards were not tested; the scopes for them come from the code and
-the GitHub API documentation. To confirm them for your setup, run
-`GH_TOKEN=<token> python3 scripts/bootstrap.py github --check` once. Set the secret like the others
-(separate terminal window).
+read-only and limited to this repository. Metadata read, Administration read and Issues read are
+all the workflow needs (confirmed in a live `--check` run against this repository). To confirm
+them for your setup, run `GH_TOKEN=<token> python3 scripts/bootstrap.py github --check --no-board`
+once. Set the secret like the others (separate terminal window).
 
 When a pull request changes `required_approvals`, the check stays red until the ruleset is applied:
 merge, then run `bootstrap.py github --apply` right away so no red checks linger on other pull
@@ -353,8 +556,9 @@ acceptable.
 
 **Teams relying on required reviews.** If `[review] required_approvals` is 1 or more and several
 people can push, you should not store a personal token: a leaked one could approve pull requests as
-that person. You should use the GitHub App instead, or a dedicated machine account added to the
-Project with Write access and with read access to the repository (none for a public one).
+that person. On an organization, use the GitHub App instead. On a personal account, where an App
+cannot reach the board, use a dedicated machine account added to the Project with Write access and
+with read access to the repository (none for a public one).
 `bootstrap.py check` prints a hint when it sees this combination.
 
 What each credential can do if it leaks:
@@ -367,39 +571,13 @@ What each credential can do if it leaks:
   token can also act as you elsewhere, including submitting reviews; a machine
   account without write access to the repository cannot push, and its reviews do not count for the
   ruleset.
+- **The App's private key** (`PROJECT_BOARD_APP_PRIVATE_KEY`): whoever holds it can make
+  installation tokens with the App's two permissions (Issues: read on every repository the App is
+  installed on, Projects: write on every Project of the organization) until the key is deleted.
+  Each token lasts up to an hour. It cannot push code or act as a person.
+- **`RULESET_CHECK_TOKEN`** (fine-grained, this repository only, read-only): reads this
+  repository's settings, rulesets and issues; it cannot push, approve or change anything.
 - **`GITHUB_TOKEN`:** the permissions each workflow declares, for the length of the run.
-
-### Organization board (GitHub App)
-
-Set it up once per organization; the two secrets can be organization-level secrets. Install the App
-on every repository that uses it ("All repositories", or add each new repository to the
-installation), because the token is requested for the repository by name.
-
-```bash
-gh secret set PROJECT_STATUS_APP_ID --body "<client id or app id>"
-gh secret set PROJECT_BOARD_APP_PRIVATE_KEY < path/to/private-key.pem
-```
-
-The App needs only repository permission Issues: read and organization permission Projects: write,
-because the workflows read the repository with `GITHUB_TOKEN`. Both secrets are needed: with only
-one, the workflows do not use the App and silently fall back to `PROJECT_BOARD_TOKEN` or skip board
-sync (`bootstrap.py github` warns). Tokens are scoped to this repository by name, taken from
-`GITHUB_REPOSITORY` (a scheduled run has no event repository), so a scheduled run does not get a
-token for every repository of the installation.
-
-### Personal-account board, or the simple path (classic PAT)
-
-```bash
-gh secret set PROJECT_BOARD_TOKEN   # paste the token when prompted
-```
-
-Create your own classic PAT with `project`, plus `repo` (private repository) or `public_repo`
-(public one), and set an expiry. The board stays owned by the repository owner, because the code
-requires `github_project.owner` to be the repository owner. A classic PAT is not limited to one
-repository: `repo` gives read and write on every repository you can access, private ones included,
-with your own rights. Rotate the token before it lapses. The PAT is never printed and is passed to
-scripts only through the environment. Teams relying on required reviews should follow the note
-above.
 
 ### Revoke and replace a leaked token
 
@@ -428,10 +606,11 @@ personal access token (`ghp_` or `github_pat_`):
 
 Other cases:
 
-- **The App's private key** (`PROJECT_BOARD_APP_PRIVATE_KEY`): GitHub requires an App to keep at
-  least one private key, so generate a new key in the App's settings, delete the leaked one right
-  away, then set the secret again in a separate terminal window (not the agent's shell or `!`) or on
-  the Actions secrets page. The
+- **The App's private key** (`PROJECT_BOARD_APP_PRIVATE_KEY`): generate a new key in the App's
+  settings, delete the leaked key right away (GitHub keeps at least one key per App, so the new one
+  must exist first), then set the secret again with the new key in a separate terminal window (not
+  the agent's shell or `!`) or on the Actions secrets page; board sync fails until the secret is
+  set. Delete the new key file once the secret is set. The
   `PROJECT_STATUS_APP_ID` secret holds an identifier, not a credential, and needs no change.
   Installation tokens already made with the old key stay valid until they expire, within an hour.
 - **Tokens that start with `ghs_`, `ghu_` or `ghr_`** come from a GitHub App. A `ghs_` installation
@@ -456,8 +635,8 @@ value was pasted into a chat, delete that message from the chat history if your 
 Anyone with write access can read repository secrets from a workflow they push. To narrow this, store
 the credentials as secrets of a GitHub Environment that is restricted to the default branch, and name
 that environment in the jobs that use them. Note that `sync-project-status` also has a trigger for
-pushes to phase branches, so its job would need to run from the default branch only (or skip board
-updates on phase branches) before it can use such an environment.
+pushes to Phase and spec-plan branches, so its job would need to run from the default branch only
+(or skip board updates on those branches) before it can use such an environment.
 
 ### Local fallback
 
@@ -470,37 +649,40 @@ python3 scripts/sync-roadmap-issues.py --apply
 
 ## One bootstrap pull request
 
-Commit `project-context.toml`, the constitution and `ROADMAP.md` together in one pull request. Once
-any of them exists the repository counts as initialized, so a partial setup fails CI: a missing or
-invalid `ROADMAP.md` fails the roadmap check, and a missing `project-context.toml` fails board sync
-when a board credential is configured.
+Commit `project-context.toml`, `project-brief.md`, the constitution and `ROADMAP.md` together in
+one pull request. Once `project-context.toml`, the constitution or `ROADMAP.md` exists the
+repository counts as initialized, so a partial setup fails CI: a missing or invalid `ROADMAP.md`
+fails the roadmap check, and a missing `project-context.toml` fails board sync when a board
+credential is configured.
 
 - **The first branch needs an issue.** Create a `CHORE:` issue and a linked branch named
   `<issue>-chore-bootstrap` (`gh issue develop <issue> --base main --name <issue>-chore-bootstrap --checkout`);
   the **Validate branch and link issue** check rejects other names.
 - **Required checks** (from the ruleset): `Validate branch and link issue`,
-  `Spec and plan merge before tasks`, `Repository tools` and `Roadmap prerequisites`.
+  `Spec and plan merge before tasks`, `Repository tools`, `Roadmap prerequisites` and
+  `YAML and JSON format`.
 - **Approvals:** the number in `[review] required_approvals`; with 0 you merge it yourself.
 - **Review before it opens:** like every pull request, the bootstrap pull request gets the
-  `code-review-and-quality` review on its exact final diff before it is opened (see `AGENTS.md`),
+  `code-review-and-quality` review on its exact final diff before it is opened (see the `open-pull-request` skill),
   and the review runs again if a file changes afterwards. It checks, for example, that the
-  constitution has the sections listed in [Constitution](#constitution). The review looks at the
-  constitution without its Sync Impact Report comment, so the `pull_request` step removing that
-  comment does not count as a change after the review.
+  constitution has the sections listed in [Constitution](#constitution) and that the brief has its
+  headings. The review looks at the constitution without its Sync Impact Report comment, so the
+  `pull_request` step removing that comment does not count as a change after the review.
 - **Bootstrap review exception:** to keep the first run short, the review findings of this pull
   request are not handed to you to decide, for the bootstrap pull request only. The agent fixes the
-  review's Critical and Required findings itself through the skills (`speckit-constitution` and
-  `roadmap-write`), and in the first round also its Optional and Nit findings where feasible,
-  without asking, and reports them in one line; a second round fixes only Critical and Required
-  findings and drops the rest. A finding whose fix would change what the constitution or roadmap
-  decides is still asked of you, together in one multi-select question; dropped and FYI findings
-  are counted in the chat and listed in the pull request body. The agent writes them, one line each
-  under `## Review notes`, to `bootstrap-review-notes.md` at the repository root (Git ignores it),
-  the only file the agent writes outside the skills, and passes `--review-notes` to the
-  `pull_request` preview and its confirming command. With none of them there is no notes file and
-  no `--review-notes`. A constitution amended before this pull request keeps version 1.0.0,
-  because no earlier version was ever committed. After the bootstrap, every finding is relayed to
-  you again. The rule is in
+  review's Critical and Required findings itself through the skills (`project-brief`,
+  `speckit-constitution` and `roadmap-write`), and in the first round also its Optional and Nit
+  findings where feasible, without asking, and reports them in one line; a second round fixes only
+  Critical and Required findings and drops the rest. A finding whose fix would change what the
+  brief, the constitution or the roadmap decides is still asked of you, together in one
+  multi-select question; dropped and FYI findings are counted in the chat and listed in the pull
+  request body. The agent writes them, one line each under `## Review notes`, to
+  `bootstrap-review-notes.md` at the repository root (Git ignores it), the only file the agent
+  writes outside the skills, and passes `--review-notes` to the `pull_request` preview and its
+  confirming command. With none of them there is no notes file and no `--review-notes`. A finding
+  that bears on security is never listed there: it goes only to you. A constitution amended before
+  this pull request keeps version 1.0.0, because no earlier version was ever committed. After the
+  bootstrap, every finding is relayed to you again. The rule is in
   [review-and-approvals.md](review-and-approvals.md#bootstrap-review-exception).
 - **Code owners:** the toolkit ships no CODEOWNERS file. If you want code-owner reviews, add one and
   turn on "Require review from Code Owners" in the ruleset yourself; `bootstrap.py github` does not
@@ -515,7 +697,7 @@ skip board updates and still sync issues (`sync-project-status` skips entirely).
 | ---------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `sync-roadmap-issues` (Epics, Planning, Phase 1)     | Push to `main` changing the roadmap or specs; daily; manual             | A push applies once the first sync has run; before that, and on daily runs, it only previews. Manual runs preview unless **Apply changes** is checked. |
 | `sync-phase-issues` (Phase issues from `tasks.md`)     | A merged PR to `main`; daily; manual (optional `feature` input)         | A merged PR that changes `tasks.md` applies. Daily runs preview unless `PHASE_SYNC_AUTO_APPLY` is `true`. Manual runs need **Apply**. |
-| `sync-project-status` (board Status of Phase issues) | Phase branch and PR events; issue close, reopen or label; daily; manual | Always applies; changes the Status of existing Phase issues and takes retired Phases off the board; it creates and closes no issues.  |
+| `sync-project-status` (board Status of Phases and Epics) | Phase or spec-plan branch and PR events; issue close, reopen or label; daily; manual | Always applies; changes the Status of existing Phase issues and Epics and takes retired Phases off the board; it creates and closes no issues. |
 
 - **Retired Phases leave the board.** A Phase removed from `tasks.md` is closed as not planned and
   its card is taken off the Project (removed again by any later run if it is still there); the
@@ -593,13 +775,13 @@ python3 scripts/bootstrap.py start
 
 `start` is the guided way through the steps above. It reads the state like `check --json`, shows
 what the next step will do, and does it only after you confirm. It never does what only you can
-decide or do: the constitution and the roadmap (it stops there and names the skill to run), the
-review and merge of the bootstrap pull request, and the board credential and board workflow
-settings (it prints them and continues, since they do not block). Everything it does is what the
-manual commands above do, so you can leave the guided path and return to the manual one at any
-point, and the other way round: `start` works out where you are from the repository and GitHub each
-time, and stores no progress. It never overwrites an existing `project-context.toml`, never passes
-`--allow-weaken`, and never stashes.
+decide or do: the project brief, the constitution and the roadmap (it stops there and names the
+skill to run), the review and merge of the bootstrap pull request, and the board credential and
+board workflow settings (it prints them and continues, since they do not block). Everything it does
+is what the manual commands above do, so you can leave the guided path and return to the manual one
+at any point, and the other way round: `start` works out where you are from the repository and
+GitHub each time, and stores no progress. It never overwrites an existing `project-context.toml`,
+never passes `--allow-weaken`, and never stashes.
 
 It acts on five steps, each after a preview:
 
@@ -614,10 +796,11 @@ It acts on five steps, each after a preview:
 - `project_context`: runs `init` for a missing `project-context.toml`; with `--create-board` it also
   creates the board.
 - `github_settings`: runs `github --apply`.
-- `pull_request`: commits `project-context.toml`, the constitution and `ROADMAP.md` by name (nothing
-  else; other changed files are only listed) with the message `CHORE: bootstrap the project`, runs
-  `git push -u origin HEAD` and `gh pr create` with `Closes #<issue>`; only the parts that are still
-  missing. It stops (exit 1, nothing written) and prints the fix when:
+- `pull_request`: commits `project-context.toml`, the project brief, the constitution and
+  `ROADMAP.md` by name (nothing else; other changed files are only listed) with the message
+  `CHORE: bootstrap the project`, runs `git push -u origin HEAD` and `gh pr create` with
+  `Closes #<issue>`; only the parts that are still missing. It stops (exit 1, nothing written) and
+  prints the fix when:
   - no bootstrap branch is checked out, a merge conflict, or a bootstrap file was deleted;
   - the branch is behind the default branch (`git pull origin <default>`, preceded by
     `git fetch origin` when the default tip is not in the clone yet);
@@ -673,8 +856,10 @@ error goes to stdout, so a successful run never shows red in a tool that colours
 carries only errors (a failed step, a usage error, a failed sync). After it performs a step it
 prints `Done: <step>: <result>.`. After `Done: github_settings: …` and the manual board line it
 prints the optional `board_credential` step once, with its link to
-[Board credentials](#board-credentials), when the credential is not done. It does not print it
-again on later runs, and not when `github_settings` was done earlier (for example by hand with
+[Board credentials](#board-credentials), when the credential is not done; when a GitHub App is
+recommended and no App secret is set it also prints the App registration link, the App ID secret
+command and `Key secret: <key command> (add the downloaded key file's path at the end)`. It does
+not print it again on later runs, and not when `github_settings` was done earlier (for example by hand with
 `github --apply`); `check` still reports it, and the `github_settings` preview leaves its line out
 (`github` itself still prints it). When bootstrap is complete, the last line, after a blank line,
 is `BOOTSTRAP IS COMPLETE` or `BOOTSTRAP IS COMPLETE; MANUAL SETTINGS REMAIN (SEE ABOVE)`; it is
@@ -689,11 +874,11 @@ preview was shown. After your yes it reads the state and the preview again. It s
 when either changed while the prompt waited, ends with exit 0 when bootstrap became complete
 meanwhile, and with exit 1 when the step can no longer be done or a stop applies. A step that is
 not done and does not block (an optional board credential, a manual setting) is printed with its
-action, and `start` continues. At any other step it does not perform (`prerequisites`, the
-constitution, the roadmap, the merge, an invalid `project-context.toml`) it stops with exit 1 and
-prints the action, its command and the documentation anchor. A stop that a step finds for itself
-(for example a checkout that has to be updated first) prints a title, what to do and the command,
-but no anchor.
+action, and `start` continues. At any other step it does not perform (`prerequisites`, the project
+brief, the constitution, the roadmap, the merge, an invalid `project-context.toml`) it stops with
+exit 1 and prints the action, its command and the documentation anchor. A stop that a step finds
+for itself (for example a checkout that has to be updated first) prints a title, what to do and
+the command, but no anchor.
 
 Without a terminal, or with `--no-input`, it never prompts. At the first step that needs a
 confirmation it prints a blank line, `Next step (not done yet): <step>` and the preview. At exit 3
@@ -831,8 +1016,7 @@ is reached:
    missing its commits, and an `origin` that does not match); for `first_sync`, see below.
 5. For `project_context`, an `init` flag is missing: exit 2, with a `needs:` line. This is checked
    in a terminal too, because `--confirm` never prompts. Check 5b follows it: a given flag value
-   that fails the validation `init` uses (for example an empty `--description`, or one over 350
-   characters) also exits 2.
+   that fails the validation `init` uses (for example an empty `--name`) also exits 2.
 6. For `bootstrap_issue`, the candidate: with several bootstrap issues and no `--issue`, or an
    `--issue` that is not one of them, `start` lists the candidates, each with its own `confirm:`
    line, and exits 3, also in a terminal. With no candidate, an `--issue N` is never ignored (that
@@ -842,20 +1026,27 @@ is reached:
 
 ### The `project_context` step and the `init` flags
 
-`--description`, `--required-approvals` and `--project-number N` or `--create-board` are decisions,
-so `start` never fills them in with a default. Without a terminal a plain run, or the run after a
-confirmed step, stops with exit 1 and `Next step project_context needs your decisions`. `--owner`
+`--required-approvals` and `--project-number N` or `--create-board` are decisions, so `start`
+never fills them in with a default. Without a terminal a plain run, or the run after a confirmed
+step, stops with exit 1 and `Next step project_context needs your decisions`. `--owner`
 is also required when the repository has no GitHub `origin` remote to take it from. `--name`
 defaults to the repository's name, or to the checkout directory's name when there is no GitHub
 `origin` remote. Without a terminal, or with `--no-input` or `--confirm`, a missing flag is named
 before any preview (exit 1 with `To give them, run:` in a plain run, exit 2 with `--confirm`).
-`--name` and `--description` must be a single line: control characters, line and paragraph
-separators and every other format character (Unicode category Cf, bidi controls included) are
-rejected; the zero-width joiner, the zero-width non-joiner and the soft hyphen stay valid.
-`--description` is also limited to 350 characters (GitHub's repository description limit). In a
+`--name` must be a single line: control characters, line and paragraph separators and every other
+format character (Unicode category Cf, bidi controls included) are rejected; the zero-width joiner,
+the zero-width non-joiner and the soft hyphen stay valid. `--description` stops with exit 2 and
+`--description is no longer used: the project questions (the project-brief skill) replace it.` In a
 terminal `start` asks for the missing values before the preview (for the approval count it offers
 0, which you accept or change), so the preview shows everything that will be written. The same
 flags go to the preview run and to the confirming run; changing one in between gives exit 4.
+
+When the step will create a board and a personal account owns the repository, the preview adds a
+note before the confirmation: the new board will belong to that account, and a GitHub App cannot
+reach it. To use the App, answer no, move the repository to an organization (see
+[Choose the owner](#choose-the-owner)) and run `start` again; to stay, confirm and use a classic
+token later. The note is not part of the preview's digest, and it is left out when an organization
+owns the repository, when you gave `--project-number`, or when the owner's kind cannot be read.
 
 ### Which repository `start` uses
 
@@ -950,6 +1141,7 @@ The `doc` of each step's `action` in `check --json` points to one of these headi
 - `prerequisites`: [Prerequisites](#prerequisites)
 - `bootstrap_issue`: [Bootstrap issue](#bootstrap-issue)
 - `project_context`: [`project-context.toml`](#project-contexttoml)
+- `project_brief`: [Project brief](#project-brief)
 - `constitution`: [Constitution](#constitution)
 - `roadmap`: [Roadmap](#roadmap)
 - `github_settings` and `board_workflows`: [GitHub settings](#github-settings)
@@ -1020,28 +1212,28 @@ and every safety warning is in bold. In Claude Code it shows a `python3 scripts/
 prefix, which runs it in this session and puts its output in the chat; other agents show the plain
 command for your terminal. Interactive commands such as `gh auth login`, `gh auth refresh` and
 `gh secret set` are never shown with `!`: they need a terminal of their own (for `gh secret set`,
-see [Board credentials](#board-credentials)). The `gh secret set` command comes from `check`, as
-the `board_credential` step's action, and the command to run after merging comes from the `merge`
+see [Board credentials](#board-credentials)). The `gh secret set` commands come from `check`, as
+the `board_credential` step's `action.command` and `action.key_command`, and the command to run after merging comes from the `merge`
 step's action; the agent shows them and never builds them itself. The agent passes `--report-exit`
 on every `bootstrap.py` command it runs and keeps it on the commands it shows you (see
 [Terminal, `--no-input` and exit codes](#terminal---no-input-and-exit-codes)). It takes the
-constitution and roadmap calls from the `skill_call` of `check --json`, and runs only the commands in
-the report's `commands` (see [Commands fields](#commands-fields)) and the confirming command a
-preview prints. After each command that can change state, it reads `check --json` again before it
-names the next step.
+project brief, constitution and roadmap calls from the `skill_call` of `check --json`, and runs
+only the commands in the report's `commands` (see [Commands fields](#commands-fields)) and the
+confirming command a preview prints. After each command that can change state, it reads
+`check --json` again before it names the next step.
 
 When bootstrap is complete, the agent starts its reply with `BOOTSTRAP IS COMPLETE`, as `start`
 does.
 
 The agent always runs the read-only commands itself (`check --json`, the `start --no-input`
 preview and `git status --porcelain`). You can switch mode at any point. The mode only decides
-who types a command. These decisions stay yours in both modes: the project description, the
-repository visibility, the approval count, the constitution and the roadmap. The agent never runs
-the `github --apply` command directly or any `--allow-weaken` command. The agent changes GitHub
-settings only through the `start` step, after you have seen its preview and approved it (a yes, or
-in "guide me" mode running the command). When the
-approval count is still to decide, the choice and the action are yours. The review and merge of
-the bootstrap pull request are yours too.
+who types a command. These decisions stay yours in both modes: your
+answers to the project questions, the repository visibility, the approval count, the constitution
+and the roadmap. The agent never runs the `github --apply` command directly or any `--allow-weaken`
+command. The agent changes GitHub settings only through the `start` step, after you have seen its
+preview and approved it (a yes, or in "guide me" mode running the command). When the approval count
+is still to decide, the choice and the action are yours. The review and merge of the bootstrap pull
+request are yours too.
 
 The constitution and the roadmap do not need to be final. A first version is enough (one roadmap
 entry is fine): the constitution is versioned and can be amended, and `roadmap-write` changes the
@@ -1080,7 +1272,7 @@ stderr. The command is read-only: it changes nothing locally or on GitHub and do
 only local sync run is the first-sync dry run (`first_sync` `details.pending_changes`). A failing `gh` call never ends the
 report early: the steps that need GitHub become `not_checked`.
 
-The current `format_version` is `1`. It is an integer, raised when, and only when, a field is
+The current `format_version` is `2`. It is an integer, raised when, and only when, a field is
 removed or its meaning changes, or when a value is added to `state`, `actor` or `result`, or a step
 is added. Adding fields, `details` keys or values inside `details` does not raise it. Callers must
 ignore fields they do not know, and must stop when `format_version` is higher than the one they
@@ -1096,17 +1288,17 @@ characters are escaped in the text that `check`, `start`, `github` and `init` pr
 escaped, because an escaped command would not run as shown: when a value in it contains such a
 character, `action.command` is `null` and `action.text` says that the command was left out; the
 user works it out by hand after checking the names. This does not change the meaning of any
-field, so `format_version` stays `1`.
+field, so `format_version` stays `2`.
 
 ### Example
 
-A shortened report: a real one always lists all 11 steps.
+A shortened report: a real one always lists all 12 steps.
 
 ```json
 {
-  "format_version": 1,
+  "format_version": 2,
   "result": "incomplete",
-  "next_step": "constitution",
+  "next_step": "project_brief",
   "bootstrap_merged": false,
   "default_branch": "main",
   "steps": [
@@ -1125,6 +1317,27 @@ A shortened report: a real one always lists all 11 steps.
       "skill_call": null
     },
     {
+      "id": "project_brief",
+      "title": "Project brief is missing (project-brief.md)",
+      "state": "todo",
+      "blocking": true,
+      "actor": "user",
+      "needs_decision": true,
+      "needs_confirmation": false,
+      "performable": false,
+      "bypasses_review": false,
+      "action": {
+        "text": "Run the project-brief skill in your coding agent to answer the project questions.",
+        "command": null,
+        "doc": "docs/bootstrap.md#project-brief"
+      },
+      "details": {},
+      "skill_call": {
+        "slash": "/project-brief Ask me the project questions and write project-brief.md.",
+        "dollar": "$project-brief Ask me the project questions and write project-brief.md."
+      }
+    },
+    {
       "id": "constitution",
       "title": "Constitution is missing (.specify/memory/constitution.md)",
       "state": "todo",
@@ -1141,8 +1354,8 @@ A shortened report: a real one always lists all 11 steps.
       },
       "details": {"required_approvals": 0},
       "skill_call": {
-        "slash": "/speckit-constitution Required approvals: 0. Cover each of these principles or sections by name: Scope boundaries, Spec-driven development, ..., Dev environment. Read the project name and description from `project-context.toml`. Draft a first version.",
-        "dollar": "$speckit-constitution Required approvals: 0. Cover each of these principles or sections by name: Scope boundaries, Spec-driven development, ..., Dev environment. Read the project name and description from `project-context.toml`. Draft a first version."
+        "slash": "/speckit-constitution Required approvals: 0. Cover each of these principles or sections by name: Scope boundaries, Spec-driven development, ..., Dev environment. Read the project name from `project-context.toml` and the project brief from `project-brief.md`: take the Technology baseline, Dev environment and Quality gate from its Starting choices. In your summary, list anything you add that is not in the brief as your assumption. Draft a first version.",
+        "dollar": "$speckit-constitution Required approvals: 0. Cover each of these principles or sections by name: Scope boundaries, Spec-driven development, ..., Dev environment. Read the project name from `project-context.toml` and the project brief from `project-brief.md`: take the Technology baseline, Dev environment and Quality gate from its Starting choices. In your summary, list anything you add that is not in the brief as your assumption. Draft a first version."
       }
     },
     {
@@ -1160,7 +1373,14 @@ A shortened report: a real one always lists all 11 steps.
         "command": null,
         "doc": "docs/bootstrap.md#github-settings"
       },
-      "details": {"workflows": {"Pull request linked to issue": false}},
+      "details": {
+        "workflows": {
+          "Pull request linked to issue": false,
+          "Auto-add sub-issues to project": true,
+          "Auto-add to project": true
+        },
+        "not_listed": []
+      },
       "skill_call": null
     }
   ],
@@ -1188,7 +1408,7 @@ A shortened report: a real one always lists all 11 steps.
 | `next_step`        | The `id` of the first blocking step that is not `done`, or `null` when there is none.    |
 | `bootstrap_merged` | Whether the bootstrap files are on the default branch, or `null` when it cannot be read. |
 | `default_branch`   | The repository's default branch, or `null` when it cannot be read.                       |
-| `steps`            | Every step listed below, always all 11, in that order. Step `id`s never change within a version. |
+| `steps`            | Every step listed below, always all 12, in that order. Step `id`s never change within a version. |
 | `commands`         | The commands a coding agent may run, and the ones that are yours, see [Commands fields](#commands-fields). |
 
 ### Step fields
@@ -1204,9 +1424,9 @@ A shortened report: a real one always lists all 11 steps.
 | `needs_confirmation` | `true` when a caller must get the user's explicit yes before acting on the step.                   |
 | `performable`        | `true` when `start --confirm` can do the step now. `start --confirm` acts only on `next_step`, and only when that step has `needs_confirmation: true` and `performable: true`; a caller asks for a yes only then. Other steps may show `performable: true` while an earlier blocking step is `next_step`. |
 | `bypasses_review`    | `true` when the step changes something without a pull request review.                              |
-| `action`             | `null`, or `{text, command, doc}`: what to do, a command to run as is from the repository root (or `null`, never with a secret), and the documentation anchor. |
+| `action`             | `null`, or `{text, command, doc}`, plus `key_command` on `board_credential` when a GitHub App is recommended: what to do, a command to run as is from the repository root (or `null`, never with a secret), and the documentation anchor. `key_command` is the command for the App's private key; it ends with `< ` on purpose, so you add the key file's path yourself, and it is never run as is. |
 | `details`            | Step-specific facts, see the last table. It never contains a secret value.                         |
-| `skill_call`         | `null`, or on `constitution` and `roadmap` the complete skill call as `{slash, dollar}`: `slash` for Claude Code and Copilot, `dollar` for Codex. It holds the approval count and the constitution's section list, with no placeholder, and is present whether or not the step is done. It never holds the project description: it tells the skill to read the name and description from `project-context.toml` itself. It is `null` on every other step and while `project-context.toml` is not valid. |
+| `skill_call`         | `null`, or on `project_brief`, `constitution` and `roadmap` the complete skill call as `{slash, dollar}`: `slash` for Claude Code and Copilot, `dollar` for Codex. On `constitution` it holds the approval count and the section list; no call holds a placeholder, and it is present whether or not the step is done. It never holds project text: it tells the skills to read the name from `project-context.toml` and the answers from `project-brief.md` themselves. It is `null` on every other step and while `project-context.toml` is not valid. |
 
 ### Commands fields
 
@@ -1223,7 +1443,7 @@ Commands are never escaped. The `--confirm` command that a preview prints after
 | `agents_prefix`   | The start of the command that saves the coding agents you use; a coding agent appends a comma-separated subset of `agents_values`. |
 | `agents_values`   | The coding agent names `claude`, `copilot` and `codex`.                                              |
 | `preview_flags`   | Flags a coding agent may add to the `start` preview and its confirming run: `--full-dry-run` when the next step is `first_sync` and you want the whole dry run, `--review-notes` when it is `pull_request` and you want review notes; empty otherwise. |
-| `user_only`       | Every other `action.command` is yours to run, such as `git restore`, `git pull`, `gh secret set` and `gh auth login`. |
+| `user_only`       | Every other `action.command` is yours to run, such as `git restore`, `git pull`, `gh secret set` and `gh auth login`, and so is every `action.key_command`. |
 
 ### Steps and details keys
 
@@ -1235,18 +1455,20 @@ The steps are in report order. A `details` key is present only when it applies: 
 | `prerequisites`    | `project_scope`: a string, one of `listed`, `missing` or `not_readable` (for example `not_readable` with `GH_TOKEN`); it does not block. `agent_tools`: the saved coding-agent choice, the known names `claude`, `copilot` and `codex` in that order, then any saved names the toolkit does not know, in saved order, without duplicates; or `null` when none is saved; it never changes the step's state. |
 | `bootstrap_issue`  | `candidates`: a list of `{number, title, branch}`; `branch` is `null` when the issue has no branch.  |
 | `project_context`  | `ruleset_warning`: a note when the ruleset could not be read as expected.                            |
+| `project_brief`    | none                                                                                                 |
 | `constitution`     | `required_approvals`: the approval count to give the constitution skill, or `null` when `project-context.toml` cannot be read. |
 | `roadmap`          | none                                                                                                 |
 | `github_settings`  | `ruleset_warning`: a note when the ruleset could not be read as expected.                            |
-| `board_credential` | `secrets`: the names of the board secrets that exist, never their values.                            |
-| `board_workflows`  | `workflows`: board workflow name to `true`, `false` or `null` (not readable).                        |
+| `board_credential` | `secrets`: the names of the board secrets that exist, never their values. `owner_type`: `Organization` or `User`, absent when it could not be read. `recommended`: `app` or `token`, absent when unknown. `app_registration_url`: GitHub's pre-filled App registration link, present when the App is recommended and not configured. |
+| `board_workflows`  | `workflows`: the three workflow names ("Pull request linked to issue", "Auto-add sub-issues to project", "Auto-add to project") to `true`, `false` or `null` (not readable); `not_listed`: the workflows the board's list does not contain (only "Auto-add to project" can appear; `[]` otherwise), and such a workflow is `null` in `workflows`. |
 | `pull_request`     | `pull_request`: `{number, branch}` of the open one; `earlier_pull_request`: `{number, state}` of an earlier one, `state` being `merged` or `closed`. |
 | `merge`            | `pull_request`: `{number, branch}` of the open one; `failing_checks`: the names of failing checks.   |
 | `first_sync`       | `pending_changes`: an integer, or `null` when the dry run did not run or failed; information only, it never changes a `state` or `result`. |
 
-A `board_workflows` step that is `done` still carries a reminder in its title: `Board workflow "Pull
-request linked to issue" is on; check that it sets Status to In review (the API cannot read it)`.
-Its `action` is `null`, and the format version stays `1`.
+A `board_workflows` step that is `done` (both "Pull request linked to issue" and "Auto-add to
+project" are on) still carries a reminder in its title: `Board workflows "Pull request linked to
+issue" and "Auto-add to project" are on; check that the first sets Status to In review (the API
+cannot read it)`. Its `action` is `null`, and the format version stays `2`.
 
 ### Exit codes
 
@@ -1281,5 +1503,5 @@ the reason in `title` and the fix in `action`, and `result` is `incomplete`.
 | Sub-agents not found or out of date                          | `python3 scripts/agent_setup.py sync`, then restart the agent session. |
 | Git hooks do not run                                         | See [Troubleshooting: hooks don't run](local-setup.md#troubleshooting-hooks-dont-run).               |
 | `Can't find lefthook in PATH` / `Operation is aborted due to lefthook settings` | Run `npm ci` in this checkout; see [Troubleshooting: lefthook not found](local-setup.md#troubleshooting-lefthook-not-found). |
-| **Repository tools** fails in `AgentsIndexTest` (`scripts/test_agents_index.py`) | The "Where to find what" table in `AGENTS.md` is checked on every pull request: it needs the header `Question \| Where to look`, 10 to 16 rows, links that resolve to existing files, and anchors that match a heading; code-span paths must exist and must not be excluded from the export. A broken row, link or heading is named in the failure message; a wrong header or row count is reported with the rule it breaks. Fix the row, or update the target when you rename a heading or move a file. |
+| **Repository tools** fails in `AgentsIndexTest` (`scripts/test_agents_index.py`) | The "Where to find what" table in `AGENTS.md` is checked on every pull request: it needs the header `Question \| Where to look`, 6 to 16 rows, links that resolve to existing files, and anchors that match a heading; code-span paths must exist and must not be excluded from the export. A broken row, link or heading is named in the failure message; a wrong header or row count is reported with the rule it breaks. Fix the row, or update the target when you rename a heading or move a file. |
 | **Repository tools** fails in `DocsLinksTest` (`scripts/test_docs_links.py`) | Every relative link in `README.md` and `docs/*.md` is checked on every pull request: a link must be relative and stay inside the repository, the target file must exist, an anchor must match a heading, and the link must not point at a file excluded from the export (docs that are themselves excluded may). `ROADMAP.md`, `project-context.toml` and `.specify/memory/constitution.md` are exempt because bootstrap creates them. The failure names the file, line and link. Fix the link, or update the target when you rename a heading or move a file. |

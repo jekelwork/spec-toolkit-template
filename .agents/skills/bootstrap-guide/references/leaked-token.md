@@ -11,8 +11,9 @@ or a file, stop the bootstrap flow at once.
 - Treat it as leaked, because the chat may be logged or kept.
 
 Tell the user, in your own words, to do these steps outside the chat: revoke the token (or, for an
-App's private key, generate a new key and then delete the leaked one right away) on GitHub. For a
-board secret, create a new token where one is needed and set it again as a secret in a separate
+App's private key, generate a new key, delete the leaked key right away (GitHub keeps at least one
+key per App, so the new one must exist first), then set the secret again with the new key; board
+sync fails until the secret is set) on GitHub. For a board secret, create a new token where one is needed and set it again as a secret in a separate
 terminal window (not the agent's shell or `!`) or on the Actions secrets page, as in
 [Board credentials](../../../../docs/bootstrap.md#board-credentials). A token that is not a board
 secret is replaced wherever it was used; it does not go into a board secret. The steps, including the

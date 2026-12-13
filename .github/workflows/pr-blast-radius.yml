@@ -1,0 +1,62 @@
+# Rates each pull request by blast radius and keeps one report comment on it
+# (scripts/pr_blast_radius.py). It never fails a pull request and must never be a required check.
+#
+# Trust boundary: `pull_request_target` runs the default branch's workflow file, and this job
+# checks out that same commit (`github.sha`), so the rules, the code and the workflow come from
+# one commit. No code from the pull request is checked out or run: its files are read as data
+# through the API. No secrets; the token can only read contents and issues and write pull request
+# comments.
+name: PR blast radius
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: write
+
+jobs:
+  rate:
+    name: Blast radius report
+    # Only pull requests into the default branch: the rules come from that branch.
+    if: ${{ github.event.pull_request.base.ref == github.event.repository.default_branch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    concurrency:
+      # Load-bearing for the head check: the files API cannot be pinned to a commit, so a
+      # force-push from A to B and back to A during a run is safe only because the newest run is
+      # the one that finishes. Comment paging relies on it too (one run per pull request, research
+      # R7). Do not remove cancel-in-progress.
+      group: pr-blast-radius-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Rate the pull request and write the report
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # Features are read from the default branch commit this job checked out.
+          git update-ref refs/remotes/origin/main "$GITHUB_SHA"
+          # `-I` leaves the working directory out of the import path; unchecked hash-based
+          # bytecode is not trusted; `scripts/` comes after the standard library.
+          python3 -I --check-hash-based-pycs always scripts/pr_blast_radius.py "$PR_NUMBER" --apply
+
+      - name: Mark the report not rated when the rating failed
+        if: failure() || cancelled()
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 -I --check-hash-based-pycs always scripts/pr_blast_radius.py "$PR_NUMBER" --not-rated

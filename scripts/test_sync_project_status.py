@@ -401,6 +401,17 @@ class ProjectConfigurationTest(unittest.TestCase):
                 self.assertIn("Invalid project context TOML", output.getvalue())
                 gh.assert_not_called()
 
+    def test_a_context_error_is_escaped_on_one_line(self):
+        with (
+            patch.object(sync_project_status.project_context, "load_context",
+                         side_effect=ValueError("route 'a\nb\x1b[31m'")),
+            contextlib.redirect_stderr(io.StringIO()) as output,
+        ):
+            with self.assertRaises(SystemExit):
+                self.parse()
+        self.assertIn(": route 'a\\nb\\x1b[31m'\n", output.getvalue())
+        self.assertNotIn("\x1b", output.getvalue())
+
     def test_invalid_project_overrides_are_rejected(self):
         for arguments in (
             ("--project-owner", " ", "--project-number", "42"),
@@ -450,6 +461,203 @@ class WorkflowProjectConfigurationTest(unittest.TestCase):
         for invocation in invocations:
             self.assertNotIn("--project-owner", invocation)
             self.assertNotIn("--project-number", invocation)
+
+
+class EpicStatusTest(unittest.TestCase):
+    def test_epic_status_rules(self):
+        cases = [
+            ("closed as completed", ("closed", "completed", []), "Done"),
+            ("closed as not planned", ("closed", "not_planned", [(False, False, True)]), "Backlog"),
+            ("nothing started is left alone", ("open", None, [(False, False, False)]), None),
+            ("no child issues is left alone", ("open", None, []), None),
+            ("a child branch starts it", ("open", None, [(True, False, False)]), "In progress"),
+            ("a finished child keeps it going", ("open", None, [(False, True, False)]), "In progress"),
+            (
+                "an open pull request puts it in review",
+                ("open", None, [(False, True, False), (True, False, True)]),
+                "In review",
+            ),
+        ]
+        for name, (state, reason, children), expected in cases:
+            with self.subTest(name=name):
+                work = [
+                    {"branch_exists": branch, "completed": completed, "open_pr": open_pr}
+                    for branch, completed, open_pr in children
+                ]
+                self.assertEqual(
+                    expected, sync_project_status.desired_epic_status(state, reason, work)
+                )
+
+
+class EpicReconcileTest(unittest.TestCase):
+    EPIC = {
+        "number": 106, "title": "Feature: 003 Blast radius report", "state": "open",
+        "labels": [{"name": "Epic"}], "body": "<!-- speckit-roadmap: 003 -->",
+        "user": {"login": "github-actions[bot]"}, "author_association": "NONE",
+    }
+    PLANNING = {
+        "number": 107, "title": "SPEC: 003 Create and approve spec and plan", "state": "open",
+        "labels": [{"name": "Planning"}], "body": "<!-- speckit-planning: 003#spec-plan -->",
+        "user": {"login": "github-actions[bot]"}, "author_association": "NONE",
+    }
+    PHASE = {
+        "number": 108, "title": "Phase 1: Configuration", "state": "open",
+        "labels": [{"name": "Story"}],
+        "body": "<!-- speckit-phase: specs/003-x#phase-1 -->\n<!-- speckit-roadmap-phase: 003#phase-1 -->",
+        "user": {"login": "github-actions[bot]"}, "author_association": "NONE",
+    }
+    OTHER_EPIC = {
+        **EPIC, "number": 300, "title": "Feature: 004 Other", "body": "<!-- speckit-roadmap: 004 -->",
+    }
+
+    def reconcile(self, issues, branches=(), pulls=(), statuses=None, issue_number=None, apply=True):
+        statuses = statuses or {}
+        all_issues = {issue["number"]: issue for issue in issues}
+
+        def target_issues(owner, repo, number=None):
+            return all_issues if number is None else {number: all_issues[number]}
+
+        output = io.StringIO()
+        with (
+            patch.object(sync_project_status, "target_issues", side_effect=target_issues),
+            patch.object(
+                sync_project_status, "api_collection",
+                side_effect=[[{"name": name} for name in branches], list(pulls)],
+            ),
+            patch.object(
+                sync_project_status.project_board, "project_item",
+                side_effect=lambda owner, repo, number, project_owner, project_number:
+                    (f"item-{number}", statuses.get(number, "Backlog")),
+            ),
+            patch.object(sync_project_status.project_board.Project, "set_status") as set_status,
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            sync_project_status.reconcile(
+                "example-org", "repo", issue_number=issue_number, apply=apply,
+                project_owner="example-org", project_number=42,
+            )
+        return {call.args[0]: call.args[1] for call in set_status.call_args_list}, output.getvalue()
+
+    def test_a_phase_branch_moves_the_epic_to_in_progress(self):
+        changes, _ = self.reconcile(
+            [self.EPIC, self.PLANNING, self.PHASE], branches=["108-phase-1-configuration"]
+        )
+        self.assertEqual({"item-106": "In progress", "item-108": "In progress"}, changes)
+
+    def test_a_spec_plan_branch_moves_the_epic_to_in_progress(self):
+        changes, _ = self.reconcile(
+            [self.EPIC, self.PLANNING, self.PHASE],
+            branches=["107-spec-003-create-and-approve-spec-and-plan"],
+            statuses={108: "Planned"},
+        )
+        self.assertEqual({"item-106": "In progress"}, changes)
+
+    def test_an_open_spec_plan_pull_request_moves_the_epic_to_in_review(self):
+        changes, _ = self.reconcile(
+            [self.EPIC, self.PLANNING, self.PHASE],
+            pulls=[{"body": "Closes #107", "draft": False}],
+            statuses={108: "Planned"},
+        )
+        self.assertEqual({"item-106": "In review"}, changes)
+
+    def test_a_completed_phase_keeps_an_open_epic_in_progress(self):
+        done = {**self.PHASE, "state": "closed", "state_reason": "completed"}
+        changes, _ = self.reconcile(
+            [self.EPIC, self.PLANNING, done], statuses={106: "In review", 108: "Done"}
+        )
+        self.assertEqual({"item-106": "In progress"}, changes)
+
+    def test_an_epic_without_started_work_is_left_alone(self):
+        changes, _ = self.reconcile(
+            [self.EPIC, self.PLANNING, self.PHASE], statuses={106: "Planned", 108: "Planned"}
+        )
+        self.assertEqual({}, changes)
+
+    def test_a_closed_epic_is_done(self):
+        closed = {**self.EPIC, "state": "closed", "state_reason": "completed"}
+        changes, _ = self.reconcile([closed, self.PLANNING], statuses={106: "In progress"})
+        self.assertEqual({"item-106": "Done"}, changes)
+
+    def test_work_of_another_entry_does_not_move_the_epic(self):
+        changes, _ = self.reconcile(
+            [self.OTHER_EPIC, self.PLANNING, self.PHASE],
+            branches=["108-phase-1-configuration"],
+        )
+        self.assertEqual({"item-108": "In progress"}, changes)
+
+    def test_a_marker_pasted_by_an_outsider_does_not_move_the_epic(self):
+        planted = {
+            "number": 400, "title": "Phase 1: Planted", "state": "closed",
+            "state_reason": "completed", "labels": [],
+            "body": "<!-- speckit-roadmap-phase: 003#phase-1 -->",
+            "user": {"login": "someone"}, "author_association": "NONE",
+        }
+        changes, _ = self.reconcile([self.EPIC, planted])
+        self.assertEqual({}, changes)
+
+    def test_one_phase_issue_also_reconciles_its_epic(self):
+        changes, output = self.reconcile(
+            [self.EPIC, self.PLANNING, self.PHASE, self.OTHER_EPIC],
+            branches=["108-phase-1-configuration", "107-spec-003-x"],
+            issue_number=108, apply=False,
+        )
+        self.assertEqual({}, changes)
+        self.assertIn("[dry-run] #106: Backlog -> In progress", output)
+        self.assertIn("[dry-run] #108: Backlog -> In progress", output)
+        self.assertNotIn("#107", output)
+        self.assertNotIn("#300", output)
+
+    def reconcile_with_overrides(self, overrides, issue_number):
+        output = io.StringIO()
+        all_issues = {issue["number"]: issue for issue in (self.EPIC, self.PLANNING, self.PHASE)}
+        with (
+            patch.object(
+                sync_project_status, "target_issues",
+                side_effect=lambda owner, repo, number=None:
+                    all_issues if number is None else {number: all_issues[number]},
+            ),
+            patch.object(sync_project_status, "api_collection", side_effect=[[], []]),
+            patch.object(
+                sync_project_status.project_board, "project_item",
+                side_effect=lambda owner, repo, number, project_owner, project_number:
+                    (f"item-{number}", "Backlog"),
+            ),
+            patch.object(sync_project_status.project_board.Project, "set_status") as set_status,
+            contextlib.redirect_stdout(output),
+        ):
+            sync_project_status.reconcile(
+                "example-org", "repo", issue_number=issue_number, apply=False,
+                project_owner="example-org", project_number=42, state_overrides=overrides,
+            )
+        set_status.assert_not_called()
+        return output.getvalue()
+
+    def test_a_phase_about_to_close_previews_its_epic_in_progress(self):
+        output = self.reconcile_with_overrides({108: ("closed", "completed")}, 108)
+        self.assertIn("[dry-run] #106: Backlog -> In progress", output)
+        self.assertIn("[dry-run] #108: Backlog -> Done", output)
+
+    def test_an_epic_about_to_close_previews_done(self):
+        output = self.reconcile_with_overrides(
+            {106: ("closed", "completed"), 108: ("closed", "completed")}, 108
+        )
+        self.assertIn("[dry-run] #106: Backlog -> Done", output)
+
+    def test_one_planning_issue_reconciles_its_epic(self):
+        changes, _ = self.reconcile(
+            [self.EPIC, self.PLANNING, self.PHASE],
+            pulls=[{"body": "Closes #107", "draft": True}],
+            statuses={108: "Planned"}, issue_number=107,
+        )
+        self.assertEqual({"item-106": "In review"}, changes)
+
+    def test_one_epic_issue_is_reconciled_from_its_work(self):
+        changes, _ = self.reconcile(
+            [self.EPIC, self.PLANNING, self.PHASE],
+            branches=["108-phase-1-configuration"], issue_number=106,
+        )
+        self.assertEqual({"item-106": "In progress"}, changes)
 
 
 if __name__ == "__main__":

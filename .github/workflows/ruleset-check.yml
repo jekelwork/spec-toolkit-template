@@ -1,11 +1,13 @@
 # Checks that the live GitHub settings match project-context.toml: runs
-# `python3 scripts/bootstrap.py github --check`, which covers the labels, the Project board, the
+# `python3 scripts/bootstrap.py github --check --no-board`, which covers the labels, the
 # default-branch ruleset (for example [review] required_approvals) and the fork pull request
-# approval policy. It changes nothing: applying stays a manual
-# `python3 scripts/bootstrap.py github --apply` run by a repository admin.
+# approval policy. The Project board and the credential report are skipped (--no-board). It
+# changes nothing: applying stays a manual `python3 scripts/bootstrap.py github --apply` run by a
+# repository admin.
 #
 # Credential: the optional repository secret RULESET_CHECK_TOKEN, passed as GH_TOKEN. The default
-# workflow token lacks Administration read and owner-level Projects read, which the check needs.
+# workflow token lacks Administration read, which the check needs. A fine-grained read-only token
+# with Metadata, Administration and Issues read is enough: no Projects, Secrets or Variables access.
 # The check runs only for pushes and for pull requests from this repository that Dependabot did not
 # open; fork and Dependabot runs are skipped by that explicit condition with a notice. Without the
 # secret the job also skips with a notice and passes. Permissions per call and the limits of the
@@ -54,7 +56,7 @@ jobs:
           # A separate assignment, so a failing state query fails the step instead of skipping.
           state=$(python3 scripts/project_context.py --bootstrap-state)
           if [ "$state" = "initialized" ]; then
-            python3 scripts/bootstrap.py github --check
+            python3 scripts/bootstrap.py github --check --no-board
           elif [ "$state" = "uninitialized" ]; then
             echo "::notice::GitHub settings check skipped: this repository is not initialized yet. See docs/bootstrap.md."
           else

@@ -246,8 +246,11 @@ SKILL_RULES = {
         "Interactive login commands", "gh auth refresh -s project",
         "are the user's to run in their own terminal, in either mode",
         # security audit T136: the secret-setting command is only the user's
-        "gh secret set (including the `board_credential` step's `action.command`) is a command "
-        "only the user runs, in their own terminal, never run by you and never shown with `!`",
+        "gh secret set (including the `board_credential` step's `action.command` and "
+        "`action.key_command`) is a command only the user runs, in their own terminal, never run "
+        "by you and never shown with `!`",
+        # entry 005: the key command ends where the user adds the key file's path
+        "never complete or run `action.key_command`",
         # the bans
         "`python3 scripts/bootstrap.py github --apply`", "`--allow-weaken`",
         # security audit M1: nothing on GitHub beyond `start`
@@ -263,7 +266,7 @@ SKILL_RULES = {
         "GH_TOKEN or GITHUB_TOKEN", "git credential fill", "~/.git-credentials", "hosts.yml",
         "gh config get oauth_token", "export -p", "declare -x or declare -p",
         "printenv", "set with no arguments", "docs/bootstrap.md#troubleshooting",
-        "Never decide the description, visibility, approval count, constitution or roadmap for "
+        "Never decide the visibility, approval count, constitution or roadmap for "
         "the user",
         "read [the leaked-token rules](references/leaked-token.md)",
         "40-character hex string where a token is expected",
@@ -331,7 +334,7 @@ SKILL_RULES = {
         "`manual`, `optional` or `not_checked`",
         "[Board settings](references/board.md#board-settings)",
         "[Board token](references/board.md#board-token)",
-        "For `constitution` and `roadmap`, first read "
+        "For `project_brief`, `constitution` and `roadmap`, first read "
         "[the decision rules](references/decisions.md)",
         "when the engine first reports `board_credential`",
         "[Board token](references/board.md#board-token) before you first mention "
@@ -393,7 +396,25 @@ SKILL_RULES = {
         "not again at the merge step or in the completion summary",
         # D18: the engine prints the manual line after `Done: github_settings`
         "The engine prints it after `Done: github_settings: …`", "not in the preview",
-        "only after the GitHub settings are applied", "no `In review` option before"),
+        "only after the GitHub settings are applied", "no `In review` option before",
+        # the step's `action.text` is the one instruction; each workflow is asked for
+        # only when it is the one that is off (`details.workflows`, `details.not_listed`)
+        "`action.text` once", "is asked for only when it is `false`", "`details.not_listed`",
+        # the auto-add additions (edit or enable the existing one, filter, reply, re-check)
+        "edit or enable the existing", "never create another", "`is:issue is:open`",
+        "next updated", "reply when done", "bootstrap.py check --json",
+        "if it is still off or not found", "leave it open and carry on",
+        # the engine cannot read the workflow's repository or filter
+        "never say they were checked",
+        # the guide asks for the Status check itself only on `done`; on `manual` with
+        # the linked workflow on, `action.text` already ends with the reminder
+        "Ask for the Status check yourself only on `done`", "already ends with this reminder",
+        "do not repeat it", "check that the first sets Status to In review",
+        # the `board_workflows` instruction waits for the applied settings (no `In review` yet)
+        "once, after the GitHub settings are applied",
+        # FR-013: both view notes are passed on once, and the guide does not block on them
+        "Pass on, once, each `Note:` the engine prints after `Done: github_settings: …`",
+        "drag the Epics view", "a view created without a field", "do not wait for them"),
     "board-token": (
         r"^board token$",
         # FR-021: the classic token's scopes, the offer to skip, the user sets every secret
@@ -420,7 +441,19 @@ SKILL_RULES = {
         "This reason is a rule for you, not text for the user",
         # confirmed from secret names only
         "details.secrets", "when the engine can read them", "gh secret list", "--org",
-        "cross-check", "never read", "is `done`"),
+        "cross-check", "never read", "is `done`",
+        # entry 005 (FR-007, FR-008, FR-008a, FR-012): the App first, from the pre-filled link;
+        # the user sets both secrets and deletes the key file; the guide never handles the key
+        "`details.recommended`", "`details.app_registration_url`", "`action.key_command`",
+        "Only select repositories", "this repository to its installation",
+        "never complete or run `action.key_command`", "delete the key file",
+        "the fallback", "dragging the file into the terminal", "PowerShell",
+        # review fixes: the switch from the token, the App on a personal-account board, no owner
+        # question without the note
+        "revoke the token on GitHub", "then delete the `PROJECT_BOARD_TOKEN` secret",
+        "confirm the revocation with the user in the same message",
+        "show the delete command from `action.command` first",
+        "board sync fails until the App secrets are deleted"),
     "leaked-token": (
         r"^if a token is pasted into the chat$",
         # FR-022: stop, never use, leaked, revoke and replace outside the chat
@@ -429,6 +462,8 @@ SKILL_RULES = {
         "40-character hexadecimal", "in the user's message, a command's output or a file",
         "For a file, tell the user where it was found", "outside the chat",
         "revoke the token", "private key", "create a new token", "set it again as a secret",
+        "generate a new key, delete the leaked key right away", "then set the secret again",
+        "board sync fails until the secret is set",
         "it does not go into a board secret", "If it was pasted into the chat",
         "delete the message", "for a board secret, that the new secret is set",
         "docs/bootstrap.md#" + REVOKE_ANCHOR),
@@ -511,13 +546,14 @@ SKILL_RULES = {
         "fix the review's Critical and Required findings yourself through the skills",
         "in the first round also its Optional and Nit findings where feasible",
         "second round fixes only Critical and Required findings and drops the rest",
-        "whose fix would change what the constitution or roadmap decides is still the user's "
-        "decision",
+        "whose fix would change what the brief, the constitution or the roadmap decides is still "
+        "the user's decision",
         "`security-auditor` findings are not covered by this exception",
         "applies again after the bootstrap",
         # research D21: announce in bold, fix silently, one multi-select question, notes file
-        "**I am reviewing the constitution, the roadmap and `project-context.toml` before the "
-        "pull request. I fix what I can myself and ask you only what needs your decision.**",
+        "**I am reviewing the project brief, the constitution, the roadmap and "
+        "`project-context.toml` before the pull request. I fix what I can myself and ask you "
+        "only what needs your decision.**",
         "fix them without asking and report them in one line",
         "ask these together in one multi-select question",
         "Name dropped findings and FYI findings only by their count in the chat",
@@ -612,11 +648,14 @@ SKILL_RULES = {
         "do not ask the user to set `SPECIFY_FEATURE_DIRECTORY` or to run the entry check",
         "name the board workflow check only if you have not named it yet",
         # the word order: the change line, the indented calls, then the `Next:` line
-        "The constitution and the roadmap can be changed at any time:\n  /speckit-constitution <change>\n"
+        "The project brief, the constitution and the roadmap can be changed at any time:\n"
+        "  /project-brief <change>\n  /speckit-constitution <change>\n"
         "  /roadmap-write <change>\n\nNext: run /speckit-specify for entry 001 on its SPEC issue branch.",
         "ask only to run `/speckit-specify` ($speckit-specify in Codex) for entry 001"),
 }
-# FR-023c: the bootstrap-only review exception, in the two files the pull request rules live in.
+# FR-023c: the bootstrap-only review exception, in the two files the pull request rules live in
+# (spec 019 moved the `AGENTS.md` half into the bootstrap-guide skill).
+SKILL_FILE = ".agents/skills/bootstrap-guide/SKILL.md"
 # (path relative to the repository root) -> needles, each a phrase (whitespace-insensitive).
 REVIEW_EXCEPTION_ANCHOR = "bootstrap-review-exception"
 REVIEW_RULES = {
@@ -629,10 +668,10 @@ REVIEW_RULES = {
         "together in one multi-select question",
         "dropped and FYI findings are counted in the chat and listed in the pull request body",
         "`bootstrap-review-notes.md`", "`## Review notes`", "`--review-notes`",
-        "whose fix would change what the constitution or roadmap decides is still asked of the user",
+        "whose fix would change what the brief, the constitution or the roadmap decides is still asked of the user",
         "`security-auditor` findings are not covered by this exception",
         "applies again after the bootstrap"),
-    "AGENTS.md": (
+    SKILL_FILE: (
         "for the bootstrap pull request only",
         "in the first round, where feasible",
         "is still asked of the user",
@@ -644,15 +683,13 @@ REVIEW_RULES = {
 
 
 def check_review_exception(texts):
-    """`texts`: relative path -> file text. AGENTS.md names the exception in both the relay bullet
-    and the pull request bullet, so its anchor link must appear twice."""
+    """`texts`: relative path -> file text. The skill links the exception's anchor in the docs."""
     errors = []
     for path, needles in REVIEW_RULES.items():
         flat = squash(texts[path])
         errors += [f"{path} lacks {n!r}" for n in needles if squash(n) not in flat]
-    if texts["AGENTS.md"].count("docs/review-and-approvals.md#" + REVIEW_EXCEPTION_ANCHOR) < 2:
-        errors.append("AGENTS.md must link the exception from the relay bullet and the pull "
-                      "request bullet")
+    if texts[SKILL_FILE].count("docs/review-and-approvals.md#" + REVIEW_EXCEPTION_ANCHOR) < 1:
+        errors.append("the bootstrap-guide skill must link the exception")
     return errors
 # The same for docs/bootstrap.md, keyed by (section, subsection or None).
 DOC_RULES = {
@@ -674,14 +711,14 @@ DOC_RULES = {
         "**Nothing has changed yet.**", "**If you approve, run this:**",
         "in the same message", "running that command is your approval, with no separate yes",
         "No reply line follows a command run with `!`",
-        "`gh secret set` command comes from `check`",
+        "`gh secret set` commands come from `check`",
         "every question that waits for you, every reply line and every safety warning is in bold",
         "describes steps in plain words",
         "A preview that only appeared in tool output has not been shown",
         # FR-016: the agent passes `--report-exit` and takes calls and commands from the report
         "passes `--report-exit` on every `bootstrap.py` command it runs",
         "keeps it on the commands it shows you",
-        "takes the constitution and roadmap calls from the `skill_call` of `check --json`",
+        "takes the project brief, constitution and roadmap calls from the `skill_call` of `check --json`",
         "runs only the commands in the report's `commands`",
         "In Claude Code it shows a `python3 scripts/bootstrap.py` command with the `!` prefix",
         "Interactive commands such as `gh auth login`, `gh auth refresh` and `gh secret set` are "
@@ -692,6 +729,7 @@ DOC_RULES = {
         "work when you send them unchanged",
         "the agent summarizes what the draft decides"),
     ("Guided path with start", "Terminal, `--no-input` and exit codes"): (
+        "(`prerequisites`, the project brief, the constitution, the roadmap, the merge",
         "Reading the repository and GitHub state", "Done: <step>: <result>.",
         "Next step (not done yet)", "To do it, run:", "Next step project_context needs your decisions",
         "To give them, run:", "`--guided`", "Go back to your coding agent",
@@ -740,7 +778,7 @@ DOC_RULES = {
         "fixes the review's Critical and Required findings itself through the skills",
         "in the first round also its Optional and Nit findings where feasible",
         "a second round fixes only Critical and Required findings and drops the rest",
-        "whose fix would change what the constitution or roadmap decides is still asked of you",
+        "whose fix would change what the brief, the constitution or the roadmap decides is still asked of you",
         "together in one multi-select question",
         "dropped and FYI findings are counted in the chat and listed in the pull request body",
         "`## Review notes`", "`bootstrap-review-notes.md`", "`--review-notes`",
@@ -761,7 +799,8 @@ DOC_RULES = {
         "`npm run setup-agents` again whenever you change coding agents"),
     ("Machine-readable status", None): (
         "`agent_tools`",
-        "Board workflow \"Pull request linked to issue\" is on; check that it sets Status to In review",
+        "Board workflows \"Pull request linked to issue\" and \"Auto-add to project\" are on; "
+        "check that the first sets Status to In review",
         "the API cannot read it"),
     ("GitHub settings", None): (
         'Manual step (the API cannot read or set it)', "Status = In review",
@@ -775,7 +814,11 @@ DOC_RULES = {
         "with no body option or input redirection",
         # FR-021: the engine supplies the command, with the repository named
         "`gh secret set PROJECT_BOARD_TOKEN -R <owner>/<repo>`",
-        "`board_credential` step's action", "so a terminal in another repository cannot set the secret there"),
+        "`board_credential` step's action", "so a terminal in another repository cannot set the secret there",
+        # entry 005: the key command, the key file, the switch from the token
+        "`action.key_command`", "Only select repositories", "delete the downloaded key file",
+        "revoke the token on GitHub", "then delete the PROJECT_BOARD_TOKEN secret",
+        "can use it for all of them", "use a separate App"),
     ("Board credentials", "Revoke and replace a leaked token"): (
         "outside the chat", "For a personal access token (`ghp_` or `github_pat_`):",
         "Revoke it:", "Fine-grained tokens",
@@ -783,7 +826,9 @@ DOC_RULES = {
         "Otherwise replace it wherever it was used", "For the board token, set it again",
         "in a separate terminal window", "not the agent's shell or `!`",
         "gh secret set PROJECT_BOARD_TOKEN", "`gh secret list`",
-        "PROJECT_BOARD_APP_PRIVATE_KEY", "delete the leaked one right away",
+        "PROJECT_BOARD_APP_PRIVATE_KEY", "generate a new key", "set the secret again",
+        "delete the leaked key", "right away", "must exist first",
+        "board sync fails until the secret is set",
         "stay valid until they expire", "`ghs_`", "Rotating the App's private key",
         "does not revoke one already issued", "Authorized OAuth Apps",
         "revokes every token it issued for your account", "revoke that token as in step 1",
@@ -857,6 +902,8 @@ DROPPED_FROM_SKILL = (
     "one more backtick", "longest backtick run",
     # the skill-call template is the engine's (`steps[].skill_call`)
     "Use this one template", 'Project: "<description',
+    # the project description is gone (entry 010): no flag, no decision
+    "--description", "the description",
 )
 DROPPED_FROM_DOC = (
     '; echo "exit $?"', "exit suffix", "POSIX shell", "bash or zsh", "The engine prints no such line",
@@ -870,6 +917,36 @@ def check_dropped_rules(text, doc_text):
                                   DROPPED_FROM_DOC)):
         errors += [f"{owner} still holds {p!r}" for p in phrases if squash(p).lower() in flat]
     return errors
+
+
+# Entry 005 (FR-002, FR-005): the guide turns the `project_context` owner note into one question
+# with two options; "stay" is the yes for the step. It lives in `references/board.md`, in its own
+# section, and is guarded here like the rules above.
+OWNER_RULE = (
+    r"^the owner question$",
+    "one choice with two options",
+    '"Stay on my personal account and create the board"',
+    '"Move to an organization first"',
+    "docs/bootstrap.md#choose-the-owner",
+    'The "stay" answer is the yes for the `project_context` step',
+    "do not ask again",
+    "git remote set-url",
+    "Never move the repository yourself",
+    "the owner kind could not be read",
+)
+
+
+def check_owner_rule(board_text):
+    pattern, *needles = OWNER_RULE
+    section = section_of(board_text, pattern)
+    if section is None:
+        return [f"no section matching {pattern!r}"]
+    flat = squash(section)
+    return [f"section {pattern!r} lacks {n!r}" for n in needles if squash(n) not in flat]
+
+
+def board_text(skill_dir=SKILL.parent):
+    return (Path(skill_dir) / "references" / "board.md").read_text(encoding="utf-8")
 
 
 def check_safety(text, doc_text):
@@ -889,6 +966,9 @@ class SkillSafetyTest(unittest.TestCase):
 
     def test_every_rule_is_stated_in_its_mapped_file(self):
         self.assertEqual([], check_skill_rules())
+
+    def test_the_owner_question_is_stated_in_the_board_reference(self):
+        self.assertEqual([], check_owner_rule(board_text()))
 
     def test_review_exception_is_stated_where_the_pull_request_rules_live(self):
         self.assertEqual([], check_review_exception(review_texts()))
@@ -1011,6 +1091,26 @@ class SafetyGuardTest(unittest.TestCase):
                     self.assertIn(f"section {pattern!r} lacks {needle!r}",
                                   check_rule(rule, broken))
 
+    def test_the_owner_question_rule_is_guarded(self):
+        pattern, *needles = OWNER_RULE
+        self.assertIn(f"no section matching {pattern!r}", check_owner_rule("## Other\n\nx\n"))
+        for needle in needles:
+            with self.subTest(needle=needle):
+                broken = remove_phrase(board_text(), needle)
+                self.assertIn(f"section {pattern!r} lacks {needle!r}", check_owner_rule(broken))
+
+    def test_the_guide_never_handles_the_key(self):
+        # the guide never asks for the key, its contents or its path, and never completes or
+        # runs the key command; a copy that tells the agent to do so must fail the lint
+        for bad in ("gh secret set PROJECT_BOARD_APP_PRIVATE_KEY -R owner/repo < key.pem",
+                    "gh secret set PROJECT_BOARD_APP_PRIVATE_KEY < key.pem",
+                    "cat key.pem", "cat ~/Downloads/app.private-key.pem"):
+            self.assertTrue(check_no_secret_reads(self.broken(f"Run `{bad}`.")), bad)
+        self.assertTrue(check_prohibition_sentences(
+            self.broken("Complete action.key_command with the path and run gh secret set.")))
+        self.assertEqual([], check_no_secret_reads(self.text))
+        self.assertEqual([], check_prohibition_sentences(self.text))
+
     def test_every_rule_has_one_mapped_file(self):
         self.assertEqual(set(SKILL_RULES), set(BOOTSTRAP_GUIDE_RULE_FILES))
 
@@ -1058,10 +1158,10 @@ class SafetyGuardTest(unittest.TestCase):
             for needle in needles:
                 broken = dict(texts, **{path: remove_phrase(texts[path], needle)})
                 self.assertIn(f"{path} lacks {needle!r}", check_review_exception(broken))
-        # AGENTS.md must link the exception from both bullets
-        once = texts["AGENTS.md"].replace(
-            "docs/review-and-approvals.md#" + REVIEW_EXCEPTION_ANCHOR, "x", 1)
-        self.assertTrue(check_review_exception(dict(texts, **{"AGENTS.md": once})))
+        # the skill must link the exception
+        none = texts[SKILL_FILE].replace(
+            "docs/review-and-approvals.md#" + REVIEW_EXCEPTION_ANCHOR, "x")
+        self.assertTrue(check_review_exception(dict(texts, **{SKILL_FILE: none})))
 
     def test_the_revoke_steps_do_not_overclaim(self):
         self.assertEqual([], check_revoke_doc_forbidden(self.doc))

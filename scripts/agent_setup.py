@@ -16,6 +16,8 @@ Subcommands:
       respected). `lefthook install` does not delete hooks removed from the config, and such a hook
       runs the checked-out branch's lefthook.yml; the error prints the `rm -f` to run. It fails
       only on a machine that has the files, so CI and fresh clones pass.
+      .specify/extensions.yml lacks a toolkit-mandatory hook or sets it disabled or optional, or a
+      skill or extension with `taskstoissues` in its name is installed (spec_kit_hooks.py).
       The three folders are git-ignored as a whole (.gitignore), so check passes without the
       generated files, and it does not depend on which tools a developer generates.
   sync [--tool {claude,copilot,codex}]...
@@ -50,6 +52,11 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path, PurePosixPath
+
+# agent_setup.py runs inside the bootstrap harness, which treats any new file under scripts/ as
+# tampering, so importing the sibling module must not write __pycache__.
+sys.dont_write_bytecode = True
+import spec_kit_hooks  # noqa: E402
 
 SPECIFY_DIR = Path(".specify")
 # The only integration: it generates the Spec Kit skills into .agents/skills/, which all tools read.
@@ -608,7 +615,7 @@ def split_problems(root):
         + find_layout_problems(root)
         + source_problems
     )
-    return hinted, state_problems
+    return hinted, state_problems + spec_kit_hooks.find_problems(root)
 
 
 def find_problems(root):

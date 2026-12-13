@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Reconcile GitHub Project statuses for Phase issues.
+"""Reconcile GitHub Project statuses for Phase issues and their Epics.
 
-Only Phase (Story) issues are tracked; all other issues are left untouched. A retired Phase
-(closed as not planned by the Phase sync, or by hand) is removed from the board instead of getting
-a Status; the dry run prints that as `[dry-run] remove #N from project ...`.
+Phase (Story) issues and roadmap Epics are tracked; all other issues are left untouched. A retired
+Phase (closed as not planned by the Phase sync, or by hand) is removed from the board instead of
+getting a Status; the dry run prints that as `[dry-run] remove #N from project ...`.
+
+An Epic follows the work of its spec-plan issue and its Phases (see `desired_epic_status`).
+`--issue N` for a Phase or spec-plan issue also reconciles its Epic.
 
 Usage: scripts/sync-project-status.py (--issue N | --all)
        [--project-owner OWNER] [--project-number N] [--apply]
@@ -16,6 +19,7 @@ import json
 import re
 import sys
 
+import display_text
 import project_board
 import project_context
 import pr_conventions
@@ -87,6 +91,58 @@ def desired_status(
         desired = "Planned"
 
     return desired
+
+
+def desired_epic_status(state, state_reason, work):
+    """Return an Epic's Status from the work of its spec-plan issue and Phases, or None.
+
+    `work` holds one dict per child issue with `branch_exists`, `completed` (closed as completed)
+    and `open_pr`. A closed Epic is Done (Backlog when closed as not planned). An open Epic is
+    In review while a child has an open pull request, In progress once a child has a branch or
+    is completed, and otherwise left as it is.
+    """
+    if state.lower() == "closed":
+        return "Backlog" if state_reason == "not_planned" else "Done"
+    if any(child["open_pr"] for child in work):
+        return "In review"
+    if any(child["branch_exists"] or child["completed"] for child in work):
+        return "In progress"
+    return None
+
+
+ROADMAP_MARKERS = {
+    "epic": re.compile(r"<!-- speckit-roadmap: (\d{3}) -->"),
+    "planning": re.compile(r"<!-- speckit-planning: (\d{3})#spec-plan -->"),
+    "phase": re.compile(r"<!-- speckit-roadmap-phase: (\d{3})#phase-\d+ -->"),
+}
+ROADMAP_LABELS = {"epic": "Epic", "planning": "Planning", "phase": "Story"}
+
+
+def roadmap_role(issue):
+    """Return (role, roadmap ID) for an Epic, spec-plan or Phase issue, else None.
+
+    The marker counts only on an issue with the matching label (Epic, Planning or Story). Setting
+    a label needs triage rights, so a marker pasted into an outsider's issue moves nothing.
+    """
+    issue_labels = labels(issue)
+    for role, pattern in ROADMAP_MARKERS.items():
+        match = pattern.search(issue.get("body") or "")
+        if match and ROADMAP_LABELS[role] in issue_labels:
+            return role, match.group(1)
+    return None
+
+
+def issue_branch_numbers(branches):
+    """Issue numbers of repository-work branches, such as a spec-plan branch."""
+    numbers = set()
+    for branch in branches:
+        try:
+            metadata = pr_conventions.parse_branch(branch)
+        except pr_conventions.ConventionError:
+            continue
+        if metadata.branch_type == "issue":
+            numbers.add(metadata.issue_number)
+    return numbers
 
 
 def branch_phase_issues(branches):
@@ -185,30 +241,74 @@ def reconcile(
     project_number,
     state_overrides=None,
 ):
-    """Reconcile Phase statuses.
+    """Reconcile Phase and Epic statuses.
 
     `state_overrides` maps an issue number to the (state, state_reason) it has or is about to
     have, for a caller that just changed it (or previews the change in a dry run).
     """
     issues = target_issues(owner, repo, issue_number)
+    targets = set(issues)
+    if issue_number is not None:
+        role = roadmap_role(issues[issue_number])
+        if role:
+            # The Epic and its other work items are needed to reconcile the Epic.
+            issues = target_issues(owner, repo)
+            targets |= {
+                number for number, issue in issues.items()
+                if roadmap_role(issue) == ("epic", role[1])
+            }
     for number, (state, state_reason) in (state_overrides or {}).items():
         if number in issues:
             issues[number] = {**issues[number], "state": state, "state_reason": state_reason}
-    if not any(issue_kind(issue) == "phase" for issue in issues.values()):
+    roles = {number: roadmap_role(issue) for number, issue in issues.items()}
+    tracked = {
+        number for number in targets
+        if issue_kind(issues[number]) == "phase" or (roles[number] or (None,))[0] == "epic"
+    }
+    if not tracked:
         if issue_number is not None:
-            print(f"#{issue_number} is not a Phase issue; nothing to do.")
+            print(f"#{issue_number} is not a Phase or Epic issue; nothing to do.")
         return
 
     branches = api_collection(owner, repo, "branches?per_page=100")
     pull_requests = api_collection(owner, repo, "pulls?state=open&per_page=100")
     repository = f"{owner}/{repo}"
-    active_phase_branches = branch_phase_issues(branch["name"] for branch in branches)
+    branch_names = [branch["name"] for branch in branches]
+    active_phase_branches = branch_phase_issues(branch_names)
+    active_issue_branches = issue_branch_numbers(branch_names)
     active_review_phases = open_pr_closing_issues(pull_requests, repository)
     review_phase_branches = open_pr_phase_branches(pull_requests, repository)
     project = project_board.Project(project_owner, project_number)
 
-    for issue in sorted(issues.values(), key=lambda item: item["number"]):
-        if issue_kind(issue) != "phase":
+    def work_of(issue, role):
+        """Branch, completion and pull request signals of one spec-plan or Phase issue."""
+        if role == "phase":
+            branch_exists = has_active_phase_branch(issue, active_phase_branches)
+        else:
+            branch_exists = issue["number"] in active_issue_branches
+        return {
+            "branch_exists": branch_exists,
+            "completed": issue["state"].lower() == "closed"
+            and issue.get("state_reason") != "not_planned",
+            "open_pr": issue["number"] in active_review_phases
+            or (role == "phase" and has_active_phase_branch(issue, review_phase_branches)),
+        }
+
+    for issue in sorted((issues[number] for number in tracked), key=lambda item: item["number"]):
+        role = roles[issue["number"]]
+        if role and role[0] == "epic":
+            work = [
+                work_of(issues[number], child[0])
+                for number, child in roles.items()
+                if child and child[0] in ("planning", "phase") and child[1] == role[1]
+            ]
+            set_desired(
+                issue, owner=owner, repo=repo, project=project, apply=apply,
+                project_owner=project_owner, project_number=project_number,
+                desired_for=lambda current: desired_epic_status(
+                    issue["state"], issue.get("state_reason"), work
+                ),
+            )
             continue
         if sync.is_retired(issue):
             # A retired Phase (closed as not planned by the Phase sync) leaves the board.
@@ -217,39 +317,46 @@ def reconcile(
                 lambda message: print(f"[dry-run] {message}"),
             )
             continue
-        item = project_board.project_item(
-            owner, repo, issue["number"], project_owner, project_number
+        set_desired(
+            issue, owner=owner, repo=repo, project=project, apply=apply,
+            project_owner=project_owner, project_number=project_number,
+            desired_for=lambda current: desired_status(
+                labels(issue),
+                issue["state"],
+                state_reason=issue.get("state_reason"),
+                branch_exists=has_active_phase_branch(issue, active_phase_branches),
+                open_pr=issue["number"] in active_review_phases
+                or has_active_phase_branch(issue, review_phase_branches),
+                current_status=current,
+            ),
         )
-        current_status = item[1] if item else None
-        desired = desired_status(
-            labels(issue),
-            issue["state"],
-            state_reason=issue.get("state_reason"),
-            branch_exists=has_active_phase_branch(issue, active_phase_branches),
-            open_pr=issue["number"] in active_review_phases
-            or has_active_phase_branch(issue, review_phase_branches),
-            current_status=current_status,
-        )
-        if desired is None:
-            continue
-        if item is None:
-            print(f"[skip] #{issue['number']} is not in project {project_owner}/{project_number}")
-            continue
-        if current_status == desired:
-            continue
-        old_status = current_status or "(unset)"
-        if not apply:
-            print(f"[dry-run] #{issue['number']}: {old_status} -> {desired}")
-            continue
-        project.set_status(item[0], desired)
-        print(f"#{issue['number']}: {old_status} -> {desired}")
+
+
+def set_desired(issue, *, owner, repo, project, apply, project_owner, project_number, desired_for):
+    """Set the issue's Status to `desired_for(current status)` unless it is None or unchanged."""
+    item = project_board.project_item(owner, repo, issue["number"], project_owner, project_number)
+    current_status = item[1] if item else None
+    desired = desired_for(current_status)
+    if desired is None:
+        return
+    if item is None:
+        print(f"[skip] #{issue['number']} is not in project {project_owner}/{project_number}")
+        return
+    if current_status == desired:
+        return
+    old_status = current_status or "(unset)"
+    if not apply:
+        print(f"[dry-run] #{issue['number']}: {old_status} -> {desired}")
+        return
+    project.set_status(item[0], desired)
+    print(f"#{issue['number']}: {old_status} -> {desired}")
 
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--issue", type=int, help="reconcile one Phase issue")
-    target.add_argument("--all", action="store_true", help="reconcile all Phase issues")
+    target.add_argument("--issue", type=int, help="reconcile one Phase, spec-plan or Epic issue (and its Epic)")
+    target.add_argument("--all", action="store_true", help="reconcile all Phase and Epic issues")
     parser.add_argument("--apply", action="store_true", help="apply changes instead of dry-run")
     parser.add_argument("--project-owner", help="override github_project.owner from project-context.toml")
     parser.add_argument("--project-number", type=int, help="override github_project.number from project-context.toml")
@@ -264,7 +371,8 @@ def parse_arguments():
         try:
             board = project_context.load_context(project_context.DEFAULT_CONFIG)["github_project"]
         except (OSError, ValueError) as error:
-            parser.error(f"Invalid project context TOML {project_context.DEFAULT_CONFIG}: {error}")
+            parser.error(f"Invalid project context TOML {project_context.DEFAULT_CONFIG}: "
+                         f"{display_text.error_text(error, single_line=True)}")
         if args.project_owner is None:
             args.project_owner = board["owner"]
         if args.project_number is None:

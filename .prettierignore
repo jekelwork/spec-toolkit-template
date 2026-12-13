@@ -6,3 +6,8 @@ coverage
 
 # Markdown is hand-written; Prettier would rewrite emphasis markers, tables, and template front matter.
 *.md
+
+# Spec Kit writes these JSON files itself; its own formatting must not fail the check.
+.specify/integration.json
+.specify/init-options.json
+.specify/integrations/*.json

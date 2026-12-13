@@ -36,6 +36,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import display_text  # noqa: E402
 import pr_conventions  # noqa: E402
 import project_context  # noqa: E402
 import roadmap_issues  # noqa: E402
@@ -135,6 +136,7 @@ def parse_feature(path):
     phase_by_key = {}
     tasks = []
     current_phase = None
+    roadmap_id = roadmap_issues.roadmap_id_for_path(Path(path).parent)
 
     for line in lines:
         title_match = re.match(r"# Tasks:\s*(.+)", line)
@@ -147,7 +149,7 @@ def parse_feature(path):
             current_phase = {
                 "key": f"phase-{int(number)}",
                 "number": int(number),
-                "title": f"Phase {int(number)}: {name.strip()}",
+                "title": roadmap_issues.phase_title(roadmap_id, int(number), name.strip()),
                 "summary": [],
             }
             phases.append(current_phase)
@@ -562,7 +564,7 @@ def close_completed_issues(api, completed, apply, state_changes=None):
         if issue.get("state") == "closed":
             already_closed += 1
             continue
-        if label != "epic" and state_changes is not None:
+        if state_changes is not None:
             state_changes[issue["number"]] = ("closed", "completed")
         if not apply:
             dry_run(f"close #{issue['number']} ({label})")
@@ -655,7 +657,8 @@ def update_issue_content(api, issue, label, title, body, apply, allow_closed=Fal
     if issue["title"] == title and (issue["body"] or "").strip() == body.strip():
         return False
     if not apply:
-        dry_run(f"update #{issue['number']} ({label})")
+        suffix = f": title → {title}" if issue["title"] != title else ""
+        dry_run(f"update #{issue['number']} ({label}){suffix}")
         return True
     gh(
         "api",
@@ -687,14 +690,14 @@ def update_existing_issues(
             updated += update_issue_content(
                 api,
                 issue,
-                phase["title"],
+                issue["title"],
                 phase_title(phase),
                 phase_body(feature_path, feature, phase),
                 apply,
                 allow_closed=(
                     issue.get("state") == "closed"
                     and issue.get("state_reason") == "completed"
-                    and issue.get("title", "").startswith("Phase 1: Kickoff")
+                    and "Phase 1: Kickoff" in issue.get("title", "")
                 ),
             )
     return updated
@@ -797,10 +800,11 @@ def sync_project(owner, repo, args, phase_issues, feature, apply, removed=()):
 
 
 def sync_phase_statuses(owner, repo, args, state_changes, apply):
-    """Set the board Status of Phases this run closed or reopened, using the status sync's rules.
+    """Set the board Status of Phases and Epics this run closed or reopened (status sync rules).
 
     Changes made with GITHUB_TOKEN do not trigger the status workflow, so the board would stay
-    stale until its daily run. A dry run previews the status the new state will get.
+    stale until its daily run. A dry run previews the status the new state will get; every call
+    sees all the run's changes, so a Phase's Epic is previewed with its own new state too.
     """
     status = load_status_sync()
     for number in sorted(state_changes):
@@ -811,7 +815,7 @@ def sync_phase_statuses(owner, repo, args, state_changes, apply):
             apply=apply,
             project_owner=args.project_owner,
             project_number=args.project_number,
-            state_overrides={number: state_changes[number]},
+            state_overrides=state_changes,
         )
 
 
@@ -822,7 +826,8 @@ def project_arguments(args):
         try:
             board = project_context.load_context(project_context.DEFAULT_CONFIG)["github_project"]
         except (OSError, ValueError) as error:
-            sys.exit(f"Invalid project context TOML {project_context.DEFAULT_CONFIG}: {error}")
+            sys.exit(f"Invalid project context TOML {project_context.DEFAULT_CONFIG}: "
+                     f"{display_text.error_text(error, single_line=True)}")
         if args.project_owner is None:
             args.project_owner = board["owner"]
         if args.project_number is None:
