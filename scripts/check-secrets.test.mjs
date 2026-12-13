@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,6 +14,7 @@ const openaiKeys = [
   ['service account', `sk-svcacct-${'aB1_-'.repeat(10)}`],
 ]
 let directory
+const RUN_LENGTH = 8_000_000 // two runs this long overflow the regex stack (about 6 million each here)
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'check-secrets-test-'))
@@ -159,9 +160,24 @@ for (const [name, content] of [
   })
 }
 
-test('documented limit: a JWT glued to 17 or more base64url characters is not reported', () => {
-  const result = scan('jwt-limit.txt', `${'a'.repeat(17)}${jwt}\n`)
-  assert.equal(result.status, 0)
+for (const [name, count] of [
+  ['17', 17],
+  ['200', 200],
+]) {
+  test(`detects a JWT glued to ${name} base64url characters`, () => {
+    const result = scan('jwt-glued.txt', `${'a'.repeat(count)}${jwt}\n`)
+    assert.equal(result.status, 1)
+    assert.ok(result.stderr.includes('jwt-glued.txt:1: looks like a JWT'))
+  })
+}
+
+test('scans a long glued prefix before a real JWT quickly', () => {
+  const start = Date.now()
+  const result = scan('jwt-glued-long.txt', `${'a'.repeat(200000)}${jwt}\n`)
+  const elapsed = Date.now() - start
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('jwt-glued-long.txt:1: looks like a JWT'))
+  assert.ok(elapsed < 5000, `scan took ${elapsed} ms, expected under 5000 ms`)
 })
 
 test('scans two long JWT-like runs split by a dot quickly and still reports a later token', () => {
@@ -174,4 +190,216 @@ test('scans two long JWT-like runs split by a dot quickly and still reports a la
   assert.equal(result.status, 1)
   assert.ok(result.stderr.includes('jwt-dot-run.txt:2: looks like a GitHub personal token'))
   assert.ok(elapsed < 5000, `scan took ${elapsed} ms, expected under 5000 ms`)
+})
+
+test('an ignore marker before the value on the same line does not hide it', () => {
+  const result = scan(
+    'credentials.txt',
+    `# secret-scan:ignore\nx secret-scan:ignore TOKEN=${githubToken}\n`,
+  )
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('credentials.txt:2: looks like a GitHub personal token'))
+})
+
+test('a marker after the value hides only the matches before it on the line', () => {
+  const result = scan(
+    'credentials.txt',
+    `A=${githubToken} # secret-scan:ignore B=${githubToken.replace('ghp_', 'gho_')}\n`,
+  )
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('credentials.txt:1: looks like a GitHub OAuth token'))
+  assert.ok(!result.stderr.includes('GitHub personal token'))
+})
+
+const secretValue = 'a'.repeat(24)
+for (const [name, content] of [
+  ['camelCase', `clientSecret: "${secretValue}"`],
+  ['PascalCase', `ClientSecret = ${secretValue}`],
+  ['kebab-case', `client-secret: ${secretValue}`],
+  ['mixed Client_Secret', `Client_Secret=${secretValue}`],
+  ['upper kebab', `CLIENT-SECRET=${secretValue}`],
+  ['snake_case', `client_secret=${secretValue}`],
+  ['UPPER_SNAKE', `CLIENT_SECRET=${secretValue}`],
+  ['JSON snake_case key', `{"client_secret": "${secretValue}"}`],
+  ['JSON PascalCase key', `{"ClientSecret": "${secretValue}"}`],
+  ['single-quoted key', `{'clientSecret': '${secretValue}'}`],
+]) {
+  test(`rejects a client secret assignment: ${name}`, () => {
+    const result = scan('config.txt', `${content}\n`)
+    assert.equal(result.status, 1)
+    assert.ok(result.stderr.includes('config.txt:1: looks like a client secret assignment'))
+  })
+}
+
+test('rejects a hard-coded fallback after a process.env reference', () => {
+  const fallback = ['clientSecret: process.env', 'CLIENT_SECRET'].join('.')
+  const result = scan('config.js', `${fallback} || '${secretValue}',\n`)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('config.js:1: looks like a client secret assignment'))
+})
+
+test('allows a process.env reference marked with the ignore marker', () => {
+  const result = scan(
+    'config.js',
+    'clientSecret: process.env.OAUTH_CLIENT_SECRET # secret-scan:ignore\n',
+  )
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
+})
+
+test('detects a JWT whose header is {"alg":"HS256"}', () => {
+  const result = scan(
+    'jwt-hs256.txt',
+    `eyJhbGciOiJIUzI1NiJ9.eyJ${'b'.repeat(20)}.${'c'.repeat(20)}\n`,
+  )
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('jwt-hs256.txt:1: looks like a JWT'))
+})
+
+test('reports a file with a too-long token-like run and still scans the next file', () => {
+  const long = join(directory, 'long.txt')
+  const other = join(directory, 'other.txt')
+  writeFileSync(long, `eyJ${'a'.repeat(RUN_LENGTH)}.eyJ${'b'.repeat(RUN_LENGTH)}.c\n`)
+  writeFileSync(other, `TOKEN=${githubToken}\n`)
+  const result = spawnSync(process.execPath, [scanner, long, other], { encoding: 'utf8' })
+  assert.ifError(result.error)
+  assert.equal(result.status, 1)
+  assert.ok(
+    result.stderr.includes(`✖ ${long}: has a token-like run too long to scan; check it by hand`),
+  )
+  assert.ok(result.stderr.includes('other.txt:1: looks like a GitHub personal token'))
+  assert.ok(result.stderr.includes('Refusing to commit'))
+  assert.ok(!result.stderr.includes('RangeError'))
+})
+
+// One sample per pattern, built from parts so this file holds no whole credential.
+const samples = [
+  ['private key', ['-----BEGIN ', 'RSA PRIVATE KEY', '-----'].join('')],
+  ['AWS access key id', 'AKIA' + 'A'.repeat(16)],
+  ['GitHub personal token', 'ghp_' + 'a'.repeat(36)],
+  ['GitHub OAuth token', 'gho_' + 'a'.repeat(36)],
+  ['GitHub App installation token', 'ghs_' + 'a'.repeat(36)],
+  ['GitHub user-to-server token', 'ghu_' + 'a'.repeat(36)],
+  ['GitHub refresh token', 'ghr_' + 'a'.repeat(36)],
+  ['GitHub fine-grained token', 'github_pat_' + 'a'.repeat(60)],
+  ['Slack token', 'xoxb-' + '1'.repeat(12)],
+  ['Slack webhook URL', 'https://hooks.slack.com/' + 'services/' + 'A'.repeat(24)],
+  ['Anthropic API key', 'sk-ant-' + 'a'.repeat(24)],
+  ['OpenAI-style API key', 'sk-' + 'a'.repeat(40)],
+  ['JWT', jwt],
+  ['client secret assignment', `client_secret=${secretValue}`],
+  ['Azure storage account key', 'AccountKey=' + 'A'.repeat(64)],
+]
+
+for (const [label, sample] of samples) {
+  test(`finds a ${label}`, () => {
+    const result = scan('sample.txt', `x\nVALUE=${sample}\n`)
+    assert.equal(result.status, 1)
+    assert.ok(result.stderr.includes(`sample.txt:2: looks like a ${label}`))
+  })
+}
+
+test('scans a file whatever its name', () => {
+  const result = scan('app/check-secrets.mjs', `const t = '${githubToken}'\n`)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('check-secrets.mjs:1: looks like a GitHub personal token'))
+})
+
+test('the scanner source has no credential-shaped text', () => {
+  const result = spawnSync(process.execPath, [scanner, scanner], { encoding: 'utf8' })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0)
+})
+
+test('scans a file that has a NUL byte before the token', () => {
+  const result = scan('data.bin', Buffer.from(`head\0\nTOKEN=${githubToken}\n`))
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('data.bin:2: looks like a GitHub personal token'))
+})
+
+test('scans a token directly after a NUL byte', () => {
+  const result = scan('data.bin', Buffer.from(`\0${githubToken}`))
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('data.bin:1: looks like a GitHub personal token'))
+})
+
+test('finds a token followed by a NUL byte and more word characters', () => {
+  const result = scan('data.bin', Buffer.from(`${githubToken}\0abc`))
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('data.bin:1: looks like a GitHub personal token'))
+})
+
+// File modes do not restrict root or Windows.
+const modesEnforced = process.platform !== 'win32' && process.getuid?.() !== 0
+
+test('reports a file inside a folder it cannot enter', { skip: !modesEnforced }, () => {
+  const locked = join(directory, 'locked')
+  mkdirSync(locked)
+  const file = join(locked, 'secret.txt')
+  writeFileSync(file, `TOKEN=${githubToken}\n`)
+  chmodSync(locked, 0o000)
+  try {
+    const result = spawnSync(process.execPath, [scanner, file], { encoding: 'utf8' })
+    assert.ifError(result.error)
+    assert.equal(result.status, 1)
+    assert.ok(result.stderr.includes('secret.txt: cannot be read (EACCES); check it by hand'))
+    assert.ok(!result.stderr.includes('    at '))
+  } finally {
+    chmodSync(locked, 0o755)
+  }
+})
+
+test('reports an unreadable file and still scans the next one', { skip: !modesEnforced }, () => {
+  const unreadable = join(directory, 'unreadable.txt')
+  const later = join(directory, 'later.txt')
+  writeFileSync(unreadable, 'x\n')
+  writeFileSync(later, `TOKEN=${githubToken}\n`)
+  chmodSync(unreadable, 0o000)
+  try {
+    const result = spawnSync(process.execPath, [scanner, unreadable, later], { encoding: 'utf8' })
+    assert.ifError(result.error)
+    assert.equal(result.status, 1)
+    assert.ok(result.stderr.includes('unreadable.txt: could not be scanned (EACCES)'))
+    assert.ok(result.stderr.includes('check it by hand'))
+    assert.ok(result.stderr.includes('later.txt:1: looks like a GitHub personal token'))
+    assert.ok(!result.stderr.includes('    at '))
+  } finally {
+    chmodSync(unreadable, 0o644)
+  }
+})
+
+const utf16Text = `A=1\r\nB=2\nTOKEN=${githubToken}\n`
+const utf16Files = [
+  [
+    'UTF-16LE with a BOM',
+    Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(utf16Text, 'utf16le')]),
+  ],
+  ['UTF-16LE without a BOM', Buffer.from(utf16Text, 'utf16le')],
+  [
+    'UTF-16BE with a BOM',
+    Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(utf16Text, 'utf16le').swap16()]),
+  ],
+  ['UTF-16BE without a BOM', Buffer.from(utf16Text, 'utf16le').swap16()],
+]
+for (const [name, content] of utf16Files) {
+  test(`scans a ${name} .env file and reports the right line`, () => {
+    const result = scan('app/.env', content)
+    assert.equal(result.status, 1)
+    assert.ok(result.stderr.includes('.env:3: looks like a GitHub personal token'))
+  })
+}
+
+test('honors the ignore marker in a UTF-16LE file', () => {
+  const text = `TOKEN=${githubToken} # secret-scan:ignore\n`
+  const result = scan('app/.env', Buffer.from(text, 'utf16le'))
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
+})
+
+test('accepts a binary file without a token', () => {
+  const bytes = Buffer.alloc(8192)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 7) % 256
+  const result = scan('image.bin', bytes)
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
 })

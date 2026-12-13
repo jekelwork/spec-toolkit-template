@@ -21,51 +21,31 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - run: node --test scripts/check-secrets.test.mjs
-      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Keep the template uninitialized
-        # Runs only in the template repository itself: a repository created from it is not marked
-        # as a template, so this step is skipped there and bootstrap can initialize it.
-        if: github.event.repository.is_template
+      - name: Run the repository checks
+        # The command list lives in scripts/repository_checks.py, so `pr_ready.py` runs the same
+        # checks. `--template` adds the step that only the template repository itself needs: a
+        # repository created from it is not marked as a template, so bootstrap can initialize it.
+        env:
+          IS_TEMPLATE: ${{ github.event.repository.is_template }}
         run: |
-          set -euo pipefail
-          # A separate assignment, so a failing state query fails the step.
-          state=$(python3 scripts/project_context.py --bootstrap-state)
-          if [ "$state" = "initialized" ]; then
-            echo "::error::This template repository must stay uninitialized: remove project-context.toml, ROADMAP.md, the constitution (.specify/memory/constitution.md) and specs/. Every repository created from the template would inherit them."
-            exit 1
-          elif [ "$state" != "uninitialized" ]; then
-            echo "::error::Unexpected output from project_context.py --bootstrap-state: '$state' (expected initialized or uninitialized)."
-            exit 1
-          fi
-      - name: Check the roadmap format once the repository is initialized
-        run: |
-          # Before bootstrap there is no ROADMAP.md, project-context.toml, constitution or spec yet,
-          # so there is nothing to check. Once any of them exists, a missing or invalid ROADMAP.md fails here.
-          set -euo pipefail
-          # A separate assignment, so a failing state query fails the step instead of skipping.
-          state=$(python3 scripts/project_context.py --bootstrap-state)
-          if [ "$state" = "initialized" ]; then
-            python3 scripts/check_roadmap.py
-          elif [ "$state" = "uninitialized" ]; then
-            echo "::notice::Roadmap check skipped: this repository is not initialized yet (no ROADMAP.md, project-context.toml, constitution or specs). See docs/bootstrap.md."
-          else
-            echo "::error::Unexpected output from project_context.py --bootstrap-state: '$state' (expected initialized or uninitialized)."
-            exit 1
-          fi
-      - name: Validate the project context once the repository is initialized
-        run: |
-          # A missing or invalid project-context.toml (for example no [review] required_approvals)
-          # fails here without needing a board credential. The template has none and skips this.
-          set -euo pipefail
-          state=$(python3 scripts/project_context.py --bootstrap-state)
-          if [ "$state" = "initialized" ]; then
-            python3 scripts/project_context.py > /dev/null
-          elif [ "$state" = "uninitialized" ]; then
-            echo "::notice::Project context check skipped: this repository is not initialized yet. See docs/bootstrap.md."
-          else
-            echo "::error::Unexpected output from project_context.py --bootstrap-state: '$state' (expected initialized or uninitialized)."
-            exit 1
-          fi
-      - name: Check agent skills, sub-agents and Spec Kit version
-        run: python3 scripts/agent_setup.py check
+          if [ "$IS_TEMPLATE" = true ]; then set -- --template; fi
+          python3 scripts/repository_checks.py "$@"
+
+  yaml-json-format:
+    # The job name is a required status check in the default-branch ruleset; keep it stable.
+    name: YAML and JSON format
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Check that tracked YAML and JSON are formatted
+        # Prettier skips the files in .prettierignore, so the Spec Kit JSON it lists passes.
+        run: git ls-files -z '*.yml' '*.yaml' '*.json' | xargs -0 -r npx --no-install prettier --check

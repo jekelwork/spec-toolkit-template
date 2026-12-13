@@ -158,14 +158,14 @@ class EmitterTest(unittest.TestCase):
         for value in hostile:
             with self.subTest(value=value):
                 context = {
-                    "project": {"name": value, "description": value},
+                    "project": {"name": value},
                     "github_project": {"owner": "acme", "number": 5},
                 }
                 self.assertEqual(tomllib.loads(bootstrap.emit_toml(context)), context)
 
     def test_section_order_and_types(self):
         context = {
-            "project": {"name": "n", "description": "d"},
+            "project": {"name": "n"},
             "github_project": {"owner": "acme", "number": 5},
             "review": {"required_approvals": 0},
         }
@@ -183,12 +183,12 @@ class EmitterTest(unittest.TestCase):
 
 class InitDefaultsTest(BootstrapTestCase):
     def test_non_interactive_uses_remote_defaults(self):
-        code = self.init("--description", "A tool", "--project-number", "3", "--yes")
+        code = self.init("--project-number", "3", "--yes")
         self.assertEqual(code, 0, self.err)
         self.assertEqual(
             self.written(),
             {
-                "project": {"name": "widgets", "description": "A tool"},
+                "project": {"name": "widgets"},
                 "github_project": {"owner": "acme", "number": 3},
                 "review": {"required_approvals": 0},
             },
@@ -197,7 +197,7 @@ class InitDefaultsTest(BootstrapTestCase):
 
     def test_flags_override_defaults(self):
         code = self.init(
-            "--name", "Custom", "--description", "D", "--owner", "other-org",
+            "--name", "Custom", "--owner", "other-org",
             "--project-number", "9", "--required-approvals", "0",
         )
         self.assertEqual(code, 0, self.err)
@@ -209,44 +209,44 @@ class InitDefaultsTest(BootstrapTestCase):
     def test_a_defaulted_zero_prints_a_notice_but_an_explicit_value_does_not(self):
         notice = ("Notice: required_approvals = 0 (solo project). "
                   "A team project must pass --required-approvals 1 or more.")
-        self.init("--description", "D", "--project-number", "1")
+        self.init("--project-number", "1")
         self.assertIn(notice, self.out)
         for value in ("0", "1"):
-            self.init("--description", "D", "--project-number", "1",
+            self.init("--project-number", "1",
                       "--required-approvals", value, "--force")
             self.assertNotIn("Notice: required_approvals", self.out)
-        self.init("--force", tty=True, answers=["", "Desc", "", "4", ""])
+        self.init("--force", tty=True, answers=["", "", "4", ""])
         self.assertIn(notice, self.out)
 
     def test_flag_value_is_written_explicitly(self):
-        code = self.init("--description", "D", "--project-number", "1", "--required-approvals", "2")
+        code = self.init("--project-number", "1", "--required-approvals", "2")
         self.assertEqual(code, 0, self.err)
         self.assertEqual(self.written()["review"], {"required_approvals": 2})
         self.assertIn("required_approvals = 2", self.target.read_text())
 
     def test_without_a_remote_the_name_is_the_directory_and_owner_is_required(self):
         run = FakeRun(remote=None)
-        code = self.init("--description", "D", "--project-number", "1", run=run)
+        code = self.init("--project-number", "1", run=run)
         self.assertEqual(code, 1)
         self.assertIn("--owner", self.err)
         self.assertFalse(self.target.exists())
 
-        code = self.init("--description", "D", "--project-number", "1", "--owner", "acme", run=run)
+        code = self.init("--project-number", "1", "--owner", "acme", run=run)
         self.assertEqual(code, 0, self.err)
         self.assertEqual(self.written()["project"]["name"], "my-dir")
 
     def test_init_writes_no_toolkit_section(self):
-        self.init("--description", "D", "--project-number", "1")
+        self.init("--project-number", "1")
         self.assertNotIn("toolkit", self.written())
 
     def test_the_retired_toolkit_export_source_option_is_rejected(self):
         with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
-            self.init("--description", "D", "--project-number", "1", "--toolkit-export-source")
+            self.init("--project-number", "1", "--toolkit-export-source")
         self.assertEqual(raised.exception.code, 2)
         self.assertFalse(self.target.exists())
 
     def test_output_names_the_file_and_next_steps_without_slash_commands(self):
-        self.init("--description", "D", "--project-number", "1")
+        self.init("--project-number", "1")
         self.assertIn(str(self.target), self.out)
         for step in ("speckit-constitution", "roadmap-write", "bootstrap.py github"):
             self.assertIn(step, self.out)
@@ -257,12 +257,12 @@ class InitDefaultsTest(BootstrapTestCase):
 
 class InitPromptTest(BootstrapTestCase):
     def test_tty_prompts_for_missing_values_and_shows_defaults(self):
-        code = self.init(tty=True, answers=["", "My description", "", "4", ""])
+        code = self.init(tty=True, answers=["", "", "4", ""])
         self.assertEqual(code, 0, self.err)
         self.assertEqual(
             self.written(),
             {
-                "project": {"name": "widgets", "description": "My description"},
+                "project": {"name": "widgets"},
                 "github_project": {"owner": "acme", "number": 4},
                 "review": {"required_approvals": 0},
             },
@@ -272,15 +272,15 @@ class InitPromptTest(BootstrapTestCase):
         self.assertIn("acme", joined)
 
     def test_a_typed_zero_is_explicit_and_prints_no_notice(self):
-        self.init(tty=True, answers=["", "Desc", "", "4", "0"])
+        self.init(tty=True, answers=["", "", "4", "0"])
         self.assertNotIn("Notice: required_approvals", self.out)
 
     def test_tty_prompt_proposes_zero(self):
-        self.init(tty=True, answers=["", "Desc", "", "4", ""])
+        self.init(tty=True, answers=["", "", "4", ""])
         self.assertIn("Required approvals (0 for a solo project) [0]: ", self.prompts)
 
     def test_tty_answers_replace_defaults(self):
-        code = self.init(tty=True, answers=["Typed", "Desc", "typed-org", "2", "0"])
+        code = self.init(tty=True, answers=["Typed", "typed-org", "2", "0"])
         self.assertEqual(code, 0, self.err)
         data = self.written()
         self.assertEqual(data["project"]["name"], "Typed")
@@ -289,7 +289,7 @@ class InitPromptTest(BootstrapTestCase):
 
     def test_flags_are_not_prompted_for(self):
         code = self.init(
-            "--name", "N", "--description", "D", "--owner", "acme", "--project-number", "1",
+            "--name", "N", "--owner", "acme", "--project-number", "1",
             "--required-approvals", "1", tty=True, answers=[],
         )
         self.assertEqual(code, 0, self.err)
@@ -299,43 +299,102 @@ class InitPromptTest(BootstrapTestCase):
         code = self.init("--yes", tty=True, answers=[])
         self.assertEqual(code, 1)
         self.assertEqual(self.prompts, [])
-        self.assertIn("--description", self.err)
+        self.assertIn("--project-number", self.err)
 
     def test_empty_required_answer_fails_with_the_flag_name(self):
-        code = self.init(tty=True, answers=["", "", "", "", ""])
+        code = self.init(tty=True, answers=["", "", "", ""], run=FakeRun(remote=None))
         self.assertEqual(code, 1)
-        self.assertIn("--description", self.err)
+        self.assertIn("--owner", self.err)
         self.assertFalse(self.target.exists())
 
 
 class InitNonInteractiveFailureTest(BootstrapTestCase):
-    def test_missing_description_names_the_flag(self):
-        code = self.init("--project-number", "1")
-        self.assertEqual(code, 1)
-        self.assertIn("--description", self.err)
-        self.assertFalse(self.target.exists())
-
     def test_missing_project_number_names_both_ways_to_get_one(self):
-        code = self.init("--description", "D")
+        code = self.init()
         self.assertEqual(code, 1)
         self.assertIn("--project-number", self.err)
         self.assertIn("--create-board", self.err)
         self.assertFalse(self.target.exists())
 
 
+class InitWithoutDescriptionTest(BootstrapTestCase):
+    STOP = ("--description is no longer used: the project questions (the project-brief skill) "
+            "replace it.\n")
+
+    def stopped(self, *args, run=None):
+        """Run `init`; the removed flag exits through SystemExit: (code, stdout, stderr)."""
+        run = run or FakeRun(remote="https://github.com/acme/widgets.git")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                bootstrap.main(["init", *args], root=self.root, run=run, is_tty=False)
+        return raised.exception.code, out.getvalue(), err.getvalue()
+
+    def test_init_writes_no_description(self):
+        code = self.init("--project-number", "1")
+        self.assertEqual(code, 0, self.err)
+        self.assertEqual({"name": "widgets"}, self.written()["project"])
+        self.assertNotIn("description", self.target.read_text(encoding="utf-8"))
+
+    def test_the_flag_stops_with_exit_two_before_anything_is_read_or_written(self):
+        for args in (("--description", "x"), ("--description",), ("--description=x",),
+                     ("--project-number", "1", "--description", "x", "--create-board"),
+                     ("--description", "x", "--force", "--yes")):
+            with self.subTest(args=args):
+                run = FakeRun(remote="https://github.com/acme/widgets.git")
+                code, out, err = self.stopped(*args, run=run)
+                self.assertEqual(2, code)
+                self.assertEqual(self.STOP, err)
+                self.assertEqual("", out)
+                self.assertEqual([], run.calls)
+                self.assertFalse(self.target.exists())
+
+    def test_an_existing_file_is_left_alone_when_the_flag_stops(self):
+        self.target.write_text("keep me\n", encoding="utf-8")
+        self.stopped("--description", "x", "--force")
+        self.assertEqual("keep me\n", self.target.read_text(encoding="utf-8"))
+
+    def test_help_no_longer_lists_the_flag(self):
+        for argv in (["init", "--help"], ["--help"]):
+            with self.subTest(argv=argv):
+                out = io.StringIO()
+                with self.assertRaises(SystemExit), contextlib.redirect_stdout(out):
+                    bootstrap.main(argv, root=self.root)
+                self.assertNotIn("description", out.getvalue().lower())
+
+    def test_the_github_texts_name_the_views(self):
+        wanted = "labels, board, views, branch ruleset and fork PR approval"
+        out = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(out):
+            bootstrap.main(["--help"], root=self.root)
+        self.assertIn(wanted, " ".join(out.getvalue().split()))
+        self.assertIn("labels, board, views, ruleset, fork PR approval", bootstrap.__doc__)
+
+    def test_no_description_prompt_is_asked(self):
+        code = self.init(tty=True, answers=["", "", "4", ""])
+        self.assertEqual(code, 0, self.err)
+        self.assertEqual(4, len(self.prompts))
+        self.assertFalse(any("escription" in text for text in self.prompts))
+
+    def test_a_yes_run_names_no_description_when_something_else_is_missing(self):
+        code = self.init("--yes")
+        self.assertEqual(1, code)
+        self.assertNotIn("description", self.err)
+
+
 class InitOverwriteTest(BootstrapTestCase):
     def test_existing_file_is_not_overwritten_without_force(self):
         self.target.write_text("keep me\n", encoding="utf-8")
-        code = self.init("--description", "D", "--project-number", "1")
+        code = self.init("--project-number", "1")
         self.assertEqual(code, 1)
         self.assertIn("--force", self.err)
         self.assertEqual(self.target.read_text(encoding="utf-8"), "keep me\n")
 
     def test_force_replaces_the_file_and_leaves_no_temp_files(self):
         self.target.write_text("old\n", encoding="utf-8")
-        code = self.init("--description", "D", "--project-number", "1", "--force")
+        code = self.init("--project-number", "1", "--force")
         self.assertEqual(code, 0, self.err)
-        self.assertEqual(self.written()["project"]["description"], "D")
+        self.assertEqual(self.written()["project"], {"name": "widgets"})
         self.assertEqual([p.name for p in self.root.iterdir()], ["project-context.toml"])
 
 
@@ -346,19 +405,17 @@ class InitValidationTest(BootstrapTestCase):
             (("--owner", "has space"), "--owner: 'has space' must be a GitHub owner login"),
             (("--name", "   "), "--name: '   ' must be a non-empty single-line string "
                                 "without control characters"),
-            (("--description", "  "), "--description: '  ' must be a non-empty single-line "
-                                     "string without control characters"),
-            (("--description", ""), "--description: '' must be a non-empty single-line "
-                                    "string without control characters"),
-            (("--description", "a\x85b"), "--description: 'a\\x85b' must be a non-empty "
-                                          "single-line string without control characters"),
+            (("--name", ""), "--name: '' must be a non-empty single-line string "
+                             "without control characters"),
+            (("--name", "a\x85b"), "--name: 'a\\x85b' must be a non-empty "
+                                   "single-line string without control characters"),
             (("--name", "a\u2028b"), "--name: 'a\\u2028b' must be a non-empty single-line "
                                      "string without control characters"),
             (("--project-number", "0"), "--project-number: 0 must be a positive integer"),
             (("--required-approvals", "-1"), "--required-approvals: -1 must be a non-negative integer"),
         ):
             with self.subTest(args=args):
-                base = {"--name": "N", "--description": "D", "--owner": "acme",
+                base = {"--name": "N", "--owner": "acme",
                         "--project-number": "1", "--required-approvals": "1"}
                 for i in range(0, len(args), 2):
                     base[args[i]] = args[i + 1]
@@ -369,11 +426,11 @@ class InitValidationTest(BootstrapTestCase):
                 self.assertFalse(self.target.exists())
 
     def test_bidi_controls_are_rejected_before_writing(self):
-        for flag in ("--name", "--description"):
+        for flag in ("--name",):
             for char in ("\U0000202a", "\U0000202e", "\U00002066", "\U00002069",
                          "\U0000200e", "\U0000200f", "\U0000061c"):
                 with self.subTest(flag=flag, character=f"U+{ord(char):04X}"):
-                    base = {"--name": "N", "--description": "D", "--owner": "acme",
+                    base = {"--name": "N", "--owner": "acme",
                             "--project-number": "1", "--required-approvals": "1"}
                     base[flag] = f"a{char}b"
                     code = self.init(*[f"{k}={v}" for k, v in base.items()])
@@ -383,10 +440,10 @@ class InitValidationTest(BootstrapTestCase):
                     self.assertFalse(self.target.exists())
 
     def test_other_format_characters_are_rejected_before_writing(self):
-        for flag in ("--name", "--description"):
+        for flag in ("--name",):
             for code in (0x200B, 0x2060, 0xFEFF, 0xE0041):
                 with self.subTest(flag=flag, character=f"U+{code:04X}"):
-                    base = {"--name": "N", "--description": "D", "--owner": "acme",
+                    base = {"--name": "N", "--owner": "acme",
                             "--project-number": "1", "--required-approvals": "1"}
                     base[flag] = f"a{chr(code)}b"
                     code_ = self.init(*[f"{k}={v}" for k, v in base.items()])
@@ -398,31 +455,31 @@ class InitValidationTest(BootstrapTestCase):
 
     def test_zero_width_joiner_and_soft_hyphen_still_pass(self):
         joined = "\U0001f468\U0000200d\U0001f469 co\U000000adoperate"
-        code = self.init("--name", joined, "--description", joined, "--project-number", "1")
+        code = self.init("--name", joined, "--project-number", "1")
         self.assertEqual(code, 0, self.err)
         self.assertEqual(self.written()["project"]["name"], joined)
 
     def test_non_numeric_numbers_are_rejected(self):
         for flag in ("--project-number", "--required-approvals"):
             with self.subTest(flag=flag):
-                argv = ["--description", "D", "--project-number", "1", "--required-approvals", "1"]
+                argv = ["--project-number", "1", "--required-approvals", "1"]
                 argv[argv.index(flag) + 1] = "abc"
                 with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
                     self.init(*argv)
                 self.assertEqual(raised.exception.code, 2)
                 self.assertFalse(self.target.exists())
 
-    def test_hostile_description_is_written_safely(self):
+    def test_hostile_name_is_written_safely(self):
         hostile = 'He said "hi"\\ second line [evil] key = 1 \u00e4'
-        code = self.init("--description", hostile, "--project-number", "1")
+        code = self.init("--name", hostile, "--project-number", "1")
         self.assertEqual(code, 0, self.err)
-        self.assertEqual(self.written()["project"]["description"], hostile)
+        self.assertEqual(self.written()["project"]["name"], hostile)
 
 
 class ValidateInMemoryTest(unittest.TestCase):
     """`validate` is read-only and does no file I/O (it runs before any preview)."""
 
-    CONTEXT = {"project": {"name": "N", "description": "D"},
+    CONTEXT = {"project": {"name": "N"},
                "github_project": {"owner": "acme", "number": 1},
                "review": {"required_approvals": 1}}
 
@@ -440,7 +497,7 @@ class ValidateInMemoryTest(unittest.TestCase):
             bootstrap.validate(self.CONTEXT)
 
     def test_a_value_that_cannot_be_written_is_rejected_as_before(self):
-        context = {**self.CONTEXT, "project": {"name": "w\udc80", "description": "D"}}
+        context = {**self.CONTEXT, "project": {"name": "w\udc80"}}
 
         with self.assertRaises(ValueError) as raised:
             bootstrap.validate(context)
@@ -451,7 +508,7 @@ class ValidateInMemoryTest(unittest.TestCase):
                          bootstrap.display_text.error_text(raised.exception))
 
     def test_the_unwritable_value_names_its_own_flag(self):
-        for section, key, flag in (("project", "description", "--description"),
+        for section, key, flag in (("project", "name", "--name"),
                                    ("github_project", "owner", "--owner")):
             with self.subTest(flag=flag):
                 context = {**self.CONTEXT, section: {**self.CONTEXT[section], key: "x\udc80"}}
@@ -467,7 +524,7 @@ class ValidateInMemoryTest(unittest.TestCase):
         for context, flag, requirement in (
                 ({**self.CONTEXT, "review": {"required_approvals": -1}},
                  "--required-approvals", "must be a non-negative integer"),
-                ({**self.CONTEXT, "project": {"name": "w\udc80", "description": "D"}},
+                ({**self.CONTEXT, "project": {"name": "w\udc80"}},
                  "--name", "contains characters that cannot be written as UTF-8")):
             with self.subTest(flag=flag):
                 with self.assertRaises(bootstrap.project_context.InvalidValue) as raised:
@@ -476,16 +533,6 @@ class ValidateInMemoryTest(unittest.TestCase):
                 self.assertIsInstance(raised.exception, ValueError)
                 self.assertEqual(flag, raised.exception.flag)
                 self.assertEqual(requirement, raised.exception.requirement)
-
-    def test_a_too_long_description_is_reported_with_the_length_message(self):
-        context = {**self.CONTEXT, "project": {"name": "N", "description": "D" * 351}}
-
-        with self.assertRaises(bootstrap.project_context.InvalidValue) as raised:
-            bootstrap.validate(context)
-
-        self.assertEqual("--description", raised.exception.flag)
-        self.assertEqual(bootstrap.project_context.DESCRIPTION_TOO_LONG_MESSAGE,
-                         raised.exception.requirement)
 
     def test_init_and_github_reject_abbreviated_options(self):
         parser = bootstrap.build_parser()
@@ -500,10 +547,10 @@ class ValidateInMemoryTest(unittest.TestCase):
     def test_every_documented_init_and_github_option_still_parses(self):
         parser = bootstrap.build_parser()
         init = parser.parse_args([
-            "init", "--name", "n", "--description", "D", "--owner", "o", "--project-number", "3",
+            "init", "--name", "n", "--owner", "o", "--project-number", "3",
             "--required-approvals", "1", "--force"])
-        self.assertEqual(("n", "D", "o", 3, 1, True),
-                         (init.name, init.description, init.owner, init.project_number,
+        self.assertEqual(("n", "o", 3, 1, True),
+                         (init.name, init.owner, init.project_number,
                           init.required_approvals, init.force))
         self.assertTrue(parser.parse_args(["init", "--create-board"]).create_board)
         self.assertTrue(parser.parse_args(["github", "--apply"]).apply)
@@ -524,7 +571,7 @@ class ValidateInMemoryTest(unittest.TestCase):
 class CreateBoardTest(BootstrapTestCase):
     def test_create_board_uses_gh_and_the_returned_number(self):
         run = FakeRun(remote="git@github.com:acme/widgets.git", board_number=42)
-        code = self.init("--description", "D", "--create-board", run=run)
+        code = self.init("--create-board", run=run)
         self.assertEqual(code, 0, self.err)
         self.assertEqual(self.written()["github_project"], {"owner": "acme", "number": 42})
         create = [c for c in run.calls if c[:3] == ["gh", "project", "create"]]
@@ -535,12 +582,12 @@ class CreateBoardTest(BootstrapTestCase):
 
     def test_create_board_conflicts_with_project_number(self):
         with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
-            self.init("--description", "D", "--create-board", "--project-number", "1")
+            self.init("--create-board", "--project-number", "1")
         self.assertEqual(raised.exception.code, 2)
 
     def test_a_name_that_cannot_be_written_never_creates_a_board(self):
         run = FakeRun(remote="git@github.com:acme/widgets.git")
-        code = self.init("--description", "D", "--create-board", "--name", "w\udc80", run=run)
+        code = self.init("--create-board", "--name", "w\udc80", run=run)
         self.assertEqual(code, 1)
         self.assertIn("--name:", self.err)
         self.assertIn("cannot be written as UTF-8", self.err)
@@ -550,20 +597,20 @@ class CreateBoardTest(BootstrapTestCase):
 
     def test_invalid_input_never_creates_a_board(self):
         run = FakeRun(remote="git@github.com:acme/widgets.git")
-        code = self.init("--description", "D", "--create-board", "--owner=-bad", run=run)
+        code = self.init("--create-board", "--owner=-bad", run=run)
         self.assertEqual(code, 1)
         self.assertEqual([c for c in run.calls if c[0] == "gh"], [])
 
     def test_existing_file_never_creates_a_board(self):
         self.target.write_text("x\n", encoding="utf-8")
         run = FakeRun(remote="git@github.com:acme/widgets.git")
-        code = self.init("--description", "D", "--create-board", run=run)
+        code = self.init("--create-board", run=run)
         self.assertEqual(code, 1)
         self.assertEqual([c for c in run.calls if c[0] == "gh"], [])
 
     def test_gh_failure_and_bad_output_are_reported(self):
         run = FakeRun(remote="git@github.com:acme/widgets.git", board_error="not logged in")
-        self.assertEqual(self.init("--description", "D", "--create-board", run=run), 1)
+        self.assertEqual(self.init("--create-board", run=run), 1)
         self.assertIn("not logged in", self.err)
         self.assertFalse(self.target.exists())
 
@@ -583,7 +630,7 @@ class CreateBoardFailureTest(BootstrapTestCase):
 
         bootstrap.write_atomically = failing
         self.addCleanup(setattr, bootstrap, "write_atomically", original)
-        code = self.init("--description", "D", "--create-board", run=run)
+        code = self.init("--create-board", run=run)
         self.assertEqual(code, 1)
         self.assertIn("board #42 was created; rerun with --project-number 42", self.err)
         self.assertIn("disk full", self.err)
@@ -593,7 +640,7 @@ class CreateBoardFailureTest(BootstrapTestCase):
         run = FakeRun(remote="git@github.com:acme/widgets.git")
         self.root.chmod(0o500)
         self.addCleanup(self.root.chmod, 0o700)
-        code = self.init("--description", "D", "--create-board", run=run)
+        code = self.init("--create-board", run=run)
         self.assertEqual(code, 1)
         self.assertEqual([c for c in run.calls if c[0] == "gh"], [])
         self.assertIn(str(self.root), self.err)
@@ -642,7 +689,7 @@ class WriteTest(BootstrapTestCase):
     def test_new_file_gets_the_default_mode_not_0600(self):
         old = os.umask(0o022)
         self.addCleanup(os.umask, old)
-        self.init("--description", "D", "--project-number", "1")
+        self.init("--project-number", "1")
         self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o644)
 
     @unittest.skipUnless(hasattr(os, "umask"), "needs umask")
@@ -651,7 +698,7 @@ class WriteTest(BootstrapTestCase):
         self.addCleanup(os.umask, old)
         self.target.write_text("x\n", encoding="utf-8")
         self.target.chmod(0o600)
-        self.init("--description", "D", "--project-number", "1", "--force")
+        self.init("--project-number", "1", "--force")
         self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
 
     def test_file_created_meanwhile_is_not_overwritten_without_overwrite(self):
@@ -673,7 +720,7 @@ class WriteTest(BootstrapTestCase):
         self.assertEqual(self.target.read_text(encoding="utf-8"), "new\n")
 
     def test_bad_values_in_errors_stay_on_one_line(self):
-        code = self.init("--description", "D", "--project-number", "1", "--owner=bad\nowner")
+        code = self.init("--project-number", "1", "--owner=bad\nowner")
         self.assertEqual(code, 1)
         self.assertIn("--owner: 'bad\\nowner' must be a GitHub owner login", self.err)
         self.assertEqual(len(self.err.strip().splitlines()), 1)
@@ -879,9 +926,9 @@ class ReadingRun(test_bootstrap_check.CheckGitHub):
 
 
 def report(result="incomplete", state="todo"):
-    """A minimal report in the shape of contracts/check-json.md (format version 1)."""
+    """A minimal report in the shape of contracts/check-json.md (format version 2)."""
     return {
-        "format_version": 1, "result": result, "next_step": None, "bootstrap_merged": False,
+        "format_version": 2, "result": result, "next_step": None, "bootstrap_merged": False,
         "default_branch": "main",
         "steps": [{"id": "prerequisites", "title": "t", "state": state, "blocking": True,
                    "actor": "user", "needs_decision": False, "needs_confirmation": False,
@@ -968,10 +1015,10 @@ class CheckJsonTest(unittest.TestCase):
         code = self.check_json(run=test_bootstrap_check.CheckGitHub(gh="missing"))
         self.assertEqual(code, 1)
         document = json.loads(self.out)
-        self.assertEqual(document["format_version"], 1)
+        self.assertEqual(document["format_version"], 2)
         self.assertEqual(document["result"], "incomplete")
         steps = {step["id"]: step for step in document["steps"]}
-        self.assertEqual(len(document["steps"]), 11)
+        self.assertEqual(len(document["steps"]), 12)
         for step_id in ("github_settings", "first_sync"):
             self.assertEqual(steps[step_id]["state"], "not_checked", step_id)
             self.assertTrue(steps[step_id]["title"])
@@ -1016,7 +1063,7 @@ class CheckJsonTest(unittest.TestCase):
         run = ReadingRun()
         self.assertIn(self.check_json(run=run), (0, 1))
         steps = {step["id"]: step for step in json.loads(self.out)["steps"]}
-        self.assertEqual(len(steps), 11)
+        self.assertEqual(len(steps), 12)
         # every detector reached a real answer; a step stuck at not_checked proves nothing
         self.assertEqual([], [(i, s["title"]) for i, s in steps.items()
                               if s["state"] == "not_checked"])
@@ -1152,7 +1199,7 @@ class ReportExitTest(unittest.TestCase):
                 self.assertNotEqual("", self.err)
 
     def test_an_init_flag_value_that_looks_like_the_option_does_not_report_exit(self):
-        code = self.run_main(["start", "--no-input", "--description=--report-exit"],
+        code = self.run_main(["start", "--no-input", "--name=--report-exit"],
                              steps__build_report=mock.Mock(side_effect=RuntimeError("boom")))
         self.assertIn("boom", self.err)
         self.assertNotIn("exit ", self.out)
@@ -1193,14 +1240,14 @@ class ReportExitDocumentedTest(unittest.TestCase):
 class HumanCommandsUnchangedTest(test_bootstrap_check.CheckTestCase):
     """FR-014, research D1: check, init and github keep their output and exit codes."""
 
-    def test_human_check_prints_the_six_step_report_and_exits_1_on_an_error(self):
+    def test_human_check_prints_the_seven_step_report_and_exits_1_on_an_error(self):
         code = self.check()
         self.assertEqual(code, 1)
         lines = self.out.splitlines()
         self.assertEqual(lines[0], f"Bootstrap status for {self.root}")
         self.assertEqual(lines[1], "  \u2717 1. project-context.toml is missing")
         self.assertEqual(lines[2], "       Next: run `python3 scripts/bootstrap.py init`")
-        self.assertEqual(sum(1 for line in lines if line.startswith(("  \u2717", "  \u2013", "  \u2713"))), 6)
+        self.assertEqual(sum(1 for line in lines if line.startswith(("  \u2717", "  \u2013", "  \u2713"))), 7)
         self.assertIn("Next: run `python3 scripts/bootstrap.py init`. See docs/bootstrap.md.", lines)
         with self.assertRaises(ValueError):
             json.loads(self.out)
@@ -1217,7 +1264,7 @@ class HumanCommandsUnchangedTest(test_bootstrap_check.CheckTestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = bootstrap.main(
-                ["init", "--description", "d", "--project-number", "3"],
+                ["init", "--project-number", "3"],
                 root=self.root, run=run, is_tty=False,
                 prompt=lambda text: self.fail("must not prompt without a terminal"))
         self.assertEqual(code, 0)
@@ -1233,7 +1280,7 @@ class HumanCommandsUnchangedTest(test_bootstrap_check.CheckTestCase):
             code = bootstrap.main(["init"], root=self.root, run=FakeRun(), is_tty=False)
         self.assertEqual(code, 1)
         self.assertEqual(out.getvalue(), "")
-        self.assertIn("bootstrap init failed: Project description is required: pass --description",
+        self.assertIn("bootstrap init failed: GitHub owner is required: pass --owner",
                       err.getvalue())
 
     def test_github_preview_apply_and_check_keep_their_output_and_exit_codes(self):
@@ -1251,7 +1298,7 @@ class HumanCommandsUnchangedTest(test_bootstrap_check.CheckTestCase):
         self.assertIn("Ruleset: create Default branch protection (required approvals 1)",
                       outputs["github"])
         self.assertIn("Applied 14 change(s).", outputs["--apply"])
-        self.assertIn("Nothing to change: labels, board, ruleset and fork PR approval match.",
+        self.assertIn("Nothing to change: labels, board, views, ruleset and fork PR approval match.",
                       outputs["--check"])
 
     def test_github_without_a_project_context_exits_2_on_stderr(self):
@@ -1419,7 +1466,7 @@ class StartSubcommandTest(BootstrapTestCase):
 
     def test_the_arguments_after_start_reach_the_engine_unchanged(self):
         argv = ["--no-input", "--confirm", "bootstrap_issue@0123456789ab", "--issue", "7",
-                "--name", "n", "--description", "d", "--owner", "o", "--project-number", "3",
+                "--name", "n", "--owner", "o", "--project-number", "3",
                 "--required-approvals", "1"]
         runner = test_bootstrap_start.SyncRun(extra={
             ("git", "remote", "get-url", "origin"): "git@github-work:acme/widgets.git\n",
@@ -1542,7 +1589,7 @@ class EscapedMessagesTest(BootstrapTestCase):
         self.root.mkdir()
         self.target = self.root / "project-context.toml"
 
-        self.init("--description", "D", "--owner", "acme", "--project-number", "1",
+        self.init("--owner", "acme", "--project-number", "1",
                   "--required-approvals", "1", run=FakeRun(remote=None), tty=True,
                   answers=[""])
 
@@ -1573,7 +1620,7 @@ class EscapedMessagesTest(BootstrapTestCase):
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             code = bootstrap.main(
-                ["init", "--description", "D", "--project-number", "1",
+                ["init", "--project-number", "1",
                  "--owner", "a\\b" + BIDI], root=self.root, run=FakeRun(), is_tty=False)
 
         self.assertEqual(1, code)

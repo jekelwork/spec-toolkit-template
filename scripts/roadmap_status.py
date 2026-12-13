@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import check_roadmap_dependencies as dependencies
+import display_text
 import project_board
 import project_context
 import roadmap_issues
@@ -112,7 +113,8 @@ def load_board_statuses(epics, owner, repo):
     try:
         context = sync.project_context.load_context(sync.project_context.DEFAULT_CONFIG)
     except (OSError, ValueError) as error:
-        print(f"Warning: roadmap board configuration unavailable: {error}", file=sys.stderr)
+        print("Warning: roadmap board configuration unavailable: "
+              f"{display_text.error_text(error, single_line=True)}", file=sys.stderr)
         return statuses
     project = context["github_project"]
     for number, issue in epics.items():

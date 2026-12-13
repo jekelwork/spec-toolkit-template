@@ -159,6 +159,15 @@ class RoadmapStatusTest(unittest.TestCase):
         self.assertIn("Warning: roadmap board configuration unavailable", errors)
         self.assertIn("[review] required_approvals = N", errors)
 
+    def test_a_context_error_is_escaped_on_one_line(self):
+        with patch.object(roadmap_status.sync.project_context, "load_context",
+                          side_effect=ValueError("route 'a\nb\x1b[31m'")):
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                roadmap_status.load_board_statuses({1: {}}, "owner", "repo")
+        self.assertEqual(errors.getvalue(), "Warning: roadmap board configuration unavailable: "
+                                            "route 'a\\nb\\x1b[31m'\n")
+
     def test_optional_board_failure_is_visible_not_required_data_failure(self):
         code, output, errors = self.run_command(
             ["--json"], [epic()], board_failure=SystemExit("Project access denied")

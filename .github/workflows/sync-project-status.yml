@@ -3,10 +3,11 @@ name: Sync project status
 # No `create` trigger: a push event already fires for a new branch (created: true), even without
 # commits, for example one made by `gh issue develop`, which makes `create` redundant. `create`
 # never started a run in this repository since the initial commit. `push` alone covers the new
-# branch and later commits.
+# branch and later commits. A spec-plan branch (`<issue>-spec-<id>-...`) moves its Epic to
+# In progress.
 on:
   push:
-    branches: ['**-phase-**']
+    branches: ['**-phase-**', '**-spec-**']
   pull_request_target:
     types: [opened, reopened, ready_for_review, converted_to_draft, closed]
   issues:
@@ -16,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       issue:
-        description: 'Phase issue number; leave empty to reconcile all'
+        description: 'Phase, spec-plan or Epic issue number; leave empty to reconcile all'
         required: false
         type: string
 
@@ -91,8 +92,10 @@ jobs:
             echo "Branch '$branch' does not follow an issue branch convention; nothing to do."
             exit 0
           fi
-          if [[ "$(jq -r '.branch_type' <<< "$metadata")" != "phase" ]]; then
-            echo "Branch '$branch' is not a Phase branch; nothing to do."
+          # Phase and issue branches: a spec-plan branch moves its Epic. The script leaves an
+          # issue that is neither a Phase nor roadmap work alone.
+          if [[ "$(jq -r '.branch_type' <<< "$metadata")" == "spec" ]]; then
+            echo "Branch '$branch' is a feature branch, not an issue branch; nothing to do."
             exit 0
           fi
 

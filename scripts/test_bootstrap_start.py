@@ -57,7 +57,7 @@ def report(*steps, default_branch="main"):
     manual = any(s["state"] == "manual" for s in steps)
     result = "incomplete" if next_step else (
         "complete_with_manual_settings" if manual else "complete")
-    return {"format_version": 1, "result": result,
+    return {"format_version": 2, "result": result,
             "next_step": next_step, "bootstrap_merged": False,
             "default_branch": default_branch, "steps": list(steps)}
 
@@ -197,7 +197,7 @@ def make_env(root=None, run=None, actions=None, is_tty=False, prompt=None, repor
 
 def arguments(**overrides):
     values = {"no_input": False, "confirm": None, "issue": None, "guided": False, "name": None,
-              "description": None, "owner": None, "project_number": None,
+              "owner": None, "project_number": None,
               "create_board": False, "required_approvals": None, "agents": None,
               "full_dry_run": False, "review_notes": False}
     values.update(overrides)
@@ -734,6 +734,29 @@ class DriverTest(unittest.TestCase):
                 self.assertIn(blocked["action"]["text"], output(env))
                 self.assertIn(blocked["action"]["doc"], output(env))
 
+    def test_the_project_brief_stop_is_the_same_in_a_terminal_and_without_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            brief = bootstrap_steps.detect_project_brief(
+                Path(directory), bootstrap_steps.RepositoryContext(
+                    default_branch="main", bootstrap_merged=False, default_tip=None,
+                    context_text=None))
+        blocked = dataclasses.asdict(brief)
+        for name, kwargs, args in (("terminal", {"is_tty": True}, arguments()),
+                                   ("no input", {}, arguments(no_input=True))):
+            with self.subTest(mode=name):
+                code, env, stub = self.start(
+                    [report(done("project_context"), blocked, step("constitution", performable=False))],
+                    args=args, **kwargs)
+
+                self.assertEqual(1, code)
+                self.assertEqual([], stub.performed)
+                self.assertEqual(
+                    "Stopped at project_brief: Project brief is missing (project-brief.md)\n"
+                    "  Run the project-brief skill in your coding agent to answer the project "
+                    "questions.\n"
+                    "  See docs/bootstrap.md#project-brief\n",
+                    output(env)[output(env).index("Stopped at"):])
+
     def test_steps_after_a_stop_are_not_reached(self):
         stop = step("constitution", "todo", False, action={"text": "Run it.", "command": None,
                                                           "doc": "docs/x"})
@@ -1223,14 +1246,14 @@ class ArgumentsTest(unittest.TestCase):
     def test_the_start_options_and_the_init_flags_are_parsed(self):
         args = bootstrap_start.parse_arguments([
             "--no-input", "--confirm", "pull_request@0123456789ab", "--issue", "7",
-            "--name", "Widgets", "--description", "About", "--owner", "acme",
+            "--name", "Widgets", "--owner", "acme",
             "--required-approvals", "2", "--project-number", "3"])
 
         self.assertTrue(args.no_input)
         self.assertEqual("pull_request@0123456789ab", args.confirm)
         self.assertEqual(7, args.issue)
-        self.assertEqual(("Widgets", "About", "acme", 2, 3), (
-            args.name, args.description, args.owner, args.required_approvals,
+        self.assertEqual(("Widgets", "acme", 2, 3), (
+            args.name, args.owner, args.required_approvals,
             args.project_number))
 
     def test_the_defaults_are_no_confirmation_and_no_issue(self):
@@ -1764,7 +1787,7 @@ class BootstrapIssueActionTest(unittest.TestCase):
 
 PROJECT_CONTEXT = "project_context"
 WARNING = "this plan has no rulesets for private repositories"
-FLAGS = dict(description="A project", required_approvals=1, project_number=3)
+FLAGS = dict(required_approvals=1, project_number=3)
 
 
 class ProjectContextActionTest(unittest.TestCase):
@@ -1815,18 +1838,155 @@ class ProjectContextActionTest(unittest.TestCase):
         command = lines[lines.index("To do it, run:") + 1]
         self.assertRegex(command, r"^python3 scripts/bootstrap\.py start --no-input "
                                   r"--confirm project_context@[0-9a-f]{12} ")
-        for flag in ("--description 'A project'", "--project-number 3",
-                     "--required-approvals 1"):
+        for flag in ("--project-number 3", "--required-approvals 1"):
             self.assertIn(flag, command)
+
+    STOP = ("--description is no longer used: the project questions (the project-brief skill) "
+            "replace it.")
+
+    def test_the_removed_description_flag_stops_with_exit_two_before_anything_runs(self):
+        for argv in (["--no-input", "--description", "x"], ["--description"],
+                     ["--description=x", "--no-input"],
+                     ["--no-input", "--project-number", "3", "--description", "x"]):
+            with self.subTest(argv=argv):
+                run = self.run_for()
+                env = self.env(run=run)
+
+                code = bootstrap_start.run_cli(env, argv)
+
+                self.assertEqual(2, code)
+                self.assertEqual(self.STOP, problems(env).strip())
+                self.assertEqual("", output(env))
+                self.assertEqual([], run.calls)
+                self.assertFalse(self.target.exists())
+
+    def test_the_removed_description_flag_ends_a_guided_run_with_the_closing_line(self):
+        run = self.run_for()
+        env = self.env(run=run)
+
+        code = bootstrap_start.run_cli(env, ["--guided", "--description", "x"])
+
+        self.assertEqual(2, code)
+        self.assertEqual(self.STOP, problems(env).strip())
+        self.assertEqual("Go back to your coding agent and tell it what happened.",
+                         output(env).strip())
+        self.assertEqual([], run.calls)
+
+    def test_start_help_does_not_list_the_removed_description_flag(self):
+        self.assertNotIn("--description", bootstrap_start.build_parser().format_help())
+
+    def test_no_description_prompt_preview_line_or_flag_is_offered(self):
+        prompt = prompter("3", "1", "y")
+        code, env = self.start(arguments(), is_tty=True, prompt=prompt)
+
+        self.assertEqual(0, code)
+        self.assertFalse(any("escription" in text for text in prompt.asked), prompt.asked)
+        self.assertNotIn("description", output(env).lower())
+        self.assertNotIn("description", self.target.read_text(encoding="utf-8"))
+
+    def test_the_preview_and_the_needs_lines_never_mention_the_description(self):
+        code, first = self.start(arguments(no_input=True, required_approvals=1,
+                                           project_number=3))
+        self.assertEqual(3, code)
+        self.assertNotIn("description", output(first).lower())
+
+        code, missing = self.start(arguments(no_input=True))
+        self.assertEqual(1, code)
+        self.assertIn("--project-number", output(missing))
+        self.assertNotIn("description", output(missing).lower())
+
+    OWNER_NOTE = [
+        "Note: acme is a personal account, so the new board will belong to it too. The safer board",
+        "credential, a GitHub App, works only with a board owned by an organization (a free one "
+        "is enough).",
+        "To use it, answer no, move the repository to an organization and run start again (see",
+        "docs/bootstrap.md#choose-the-owner). To stay on your personal account, confirm; you "
+        "will use a",
+        "classic token for the board later.",
+    ]
+    NEW_BOARD = dict(required_approvals=1, create_board=True)
+
+    def owner_run(self, kind="User"):
+        return self.run_for({("gh", "api", "users/acme"): f"{kind}\n"})
+
+    def test_a_personal_account_with_a_new_board_gets_the_note_before_the_confirmation(self):
+        _, env = self.start(arguments(no_input=True, **self.NEW_BOARD), run=self.owner_run())
+
+        lines = output(env).splitlines()
+        first = lines.index(self.OWNER_NOTE[0])
+        self.assertEqual(self.OWNER_NOTE, lines[first:first + len(self.OWNER_NOTE)])
+        self.assertLess(first, next(i for i, line in enumerate(lines)
+                                    if line.startswith("confirm: project_context@")))
+
+    def test_no_note_for_an_organization_an_existing_board_or_an_unknown_owner(self):
+        cases = {"organization": (self.owner_run("Organization"), self.NEW_BOARD),
+                 "existing board": (self.owner_run(), FLAGS),
+                 "unknown owner": (self.run_for(), self.NEW_BOARD)}
+        for name, (run, flags) in cases.items():
+            with self.subTest(name):
+                code, env = self.start(arguments(no_input=True, **flags), run=run)
+
+                self.assertEqual(3, code)
+                self.assertNotIn("personal account", output(env))
+
+    def test_the_owner_kind_is_not_read_for_an_existing_board(self):
+        run = self.owner_run()
+
+        self.start(arguments(no_input=True, **FLAGS), run=run)
+
+        self.assertEqual([], [call for call in run.calls if call[:3] == ("gh", "api", "users/acme")])
+
+    def test_the_owner_kind_is_read_once_per_run(self):
+        run = self.owner_run()
+
+        self.start(arguments(no_input=True, **self.NEW_BOARD), run=run)
+
+        self.assertEqual(1, len([call for call in run.calls
+                                 if call[:3] == ("gh", "api", "users/acme")]))
+
+    def test_the_owner_kind_cache_ignores_the_case_of_the_owner(self):
+        run = self.run_for({("gh", "api", "users/Acme"): "User\n",
+                            ("gh", "api", "users/acme"): "User\n"})
+        env = make_env(root=self.root, run=run)
+
+        first = bootstrap_start._owner_type(env, "Acme")
+        second = bootstrap_start._owner_type(env, "acme")
+
+        self.assertEqual(("User", "User"), (first, second))
+        self.assertEqual(1, len([call for call in run.calls if call[:2] == ("gh", "api")
+                                 and call[2].lower() == "users/acme"]))
+
+    def test_the_note_is_not_part_of_the_digest(self):
+        _, with_note = self.start(arguments(no_input=True, **self.NEW_BOARD), run=self.owner_run())
+        _, without = self.start(arguments(no_input=True, **self.NEW_BOARD),
+                                run=self.owner_run("Organization"))
+
+        def digest(env):
+            return re.search(r"confirm: project_context@([0-9a-f]{12})", output(env)).group(1)
+
+        self.assertIn("personal account", output(with_note))
+        self.assertEqual(digest(without), digest(with_note))
+
+    def test_a_confirmation_whose_owner_kind_changed_is_not_a_digest_mismatch(self):
+        _, first = self.start(arguments(no_input=True, **self.NEW_BOARD), run=self.owner_run())
+        shown = re.search(r"confirm: project_context@([0-9a-f]{12})", output(first)).group(1)
+
+        for run in (self.run_for(), self.owner_run("Organization")):
+            with self.subTest():
+                self.target.unlink(missing_ok=True)
+                code, env = self.start(arguments(
+                    confirm=f"project_context@{shown}", no_input=True, **self.NEW_BOARD), run=run)
+
+                self.assertEqual(0, code, problems(env))
 
     def test_the_action_is_registered(self):
         self.assertIsInstance(bootstrap_start.ACTIONS[PROJECT_CONTEXT],
                               bootstrap_start.StepAction)
 
     def test_missing_flags_without_a_terminal_stop_with_exit_one_naming_every_one(self):
-        names = {"description": "--description", "required_approvals": "--required-approvals",
+        names = {"required_approvals": "--required-approvals",
                  "project_number": "--project-number"}
-        for size in range(len(FLAGS)):  # every proper subset of the three flags
+        for size in range(len(FLAGS)):  # every proper subset of the two flags
             for given in itertools.combinations(FLAGS, size):
                 values = {key: FLAGS[key] for key in given}
                 with self.subTest(given=given):
@@ -1850,7 +2010,7 @@ class ProjectContextActionTest(unittest.TestCase):
         code, env = self.start(arguments(no_input=True), is_tty=True)  # a prompt would raise
 
         self.assertEqual(1, code)
-        self.assertIn("--description", output(env))
+        self.assertIn("--project-number", output(env))
         self.assertFalse(self.target.exists())
 
     def test_the_preview_shows_every_value_and_the_ruleset_warning_and_writes_nothing(self):
@@ -1858,7 +2018,7 @@ class ProjectContextActionTest(unittest.TestCase):
 
         self.assertEqual(3, code)
         text = output(env)
-        for value in ("A project", "widgets", "acme", "required_approvals = 1", "#3", WARNING):
+        for value in ("widgets", "acme", "required_approvals = 1", "#3", WARNING):
             self.assertIn(value, text)
         self.assertFalse(self.target.exists())
 
@@ -1878,19 +2038,19 @@ class ProjectContextActionTest(unittest.TestCase):
             self):
         run = self.run_for({("git", "remote", "get-url"): bootstrap_github.CommandError(
             "no remote", returncode=2)})
-        prompt = prompter("A project", "acme", "3", "1", "y")
+        prompt = prompter("acme", "3", "1", "y")
 
         code, _ = self.start(arguments(), run=run, is_tty=True, prompt=prompt,
                              remote_default=lambda: None)
 
         self.assertEqual(0, code)
-        self.assertIn("owner", prompt.asked[1].lower())
+        self.assertIn("owner", prompt.asked[0].lower())
         context = project_context.load_context(self.target)
         self.assertEqual("acme", context["github_project"]["owner"])
         self.assertEqual(self.root.name, context["project"]["name"])
 
     def test_a_board_to_create_is_named_in_the_preview(self):
-        code, env = self.start(arguments(no_input=True, description="A", required_approvals=0,
+        code, env = self.start(arguments(no_input=True, required_approvals=0,
                                          create_board=True))
 
         self.assertEqual(3, code)
@@ -1909,13 +2069,13 @@ class ProjectContextActionTest(unittest.TestCase):
         self.assertEqual(f"Done: project_context: Wrote {self.target}.",
                          output(env).splitlines()[0])
         context = project_context.load_context(self.target)
-        self.assertEqual("A project", context["project"]["description"])
+        self.assertEqual({"name": "widgets"}, context["project"])
         self.assertEqual(1, context["review"]["required_approvals"])
         self.assertEqual(3, context["github_project"]["number"])
         self.assertEqual("acme", context["github_project"]["owner"])
 
     def test_a_created_board_number_is_written(self):
-        flags = dict(description="A", required_approvals=0, create_board=True)
+        flags = dict(required_approvals=0, create_board=True)
 
         code, _, _, run = self.preview_then_confirm(flags)
 
@@ -1976,10 +2136,9 @@ class ProjectContextActionTest(unittest.TestCase):
     def test_perform_never_lets_init_fill_in_a_decision_value(self):
         calls = []
         cases = (
-            ({}, None, ("--description", "--required-approvals", "--project-number")),
-            (dict(description="A", required_approvals=1), None, ("--project-number",)),
-            (dict(description="A", project_number=3), None, ("--required-approvals",)),
-            (dict(required_approvals=1, project_number=3), None, ("--description",)),
+            ({}, None, ("--required-approvals", "--project-number")),
+            (dict(required_approvals=1), None, ("--project-number",)),
+            (dict(project_number=3), None, ("--required-approvals",)),
             (dict(FLAGS), (lambda: None), ("--owner",)),
         )
         for flags, remote, expected in cases:
@@ -1998,15 +2157,15 @@ class ProjectContextActionTest(unittest.TestCase):
         self.assertEqual([], calls)
 
     def test_a_missing_flag_is_reported_before_an_invalid_value(self):
-        for args in (arguments(no_input=True, required_approvals=-1, project_number=3),
+        for args in (arguments(no_input=True, required_approvals=-1),
                      arguments(confirm="project_context@0123456789ab", no_input=True,
-                               required_approvals=-1, project_number=3)):
+                               required_approvals=-1)):
             with self.subTest(confirm=args.confirm):
                 code, env = self.start(args)
 
                 # a plain run stops on stdout (exit 1); a confirmed one is a usage error (exit 2)
                 self.assertEqual(2 if args.confirm else 1, code)
-                self.assertIn("--description", problems(env) + output(env))
+                self.assertIn("--project-number", problems(env) + output(env))
                 # the decisions list now also gives the reason of a plain run (issue #56)
                 self.assertEqual(not args.confirm,
                                  "non-negative" in problems(env) + output(env))
@@ -2014,14 +2173,14 @@ class ProjectContextActionTest(unittest.TestCase):
     def test_a_terminal_without_a_remote_asks_again_after_an_empty_owner(self):
         run = self.run_for({("git", "remote", "get-url"): bootstrap_github.CommandError(
             "no remote", returncode=2)})
-        prompt = prompter("A project", "", "acme", "3", "1", "y")
+        prompt = prompter("", "acme", "3", "1", "y")
 
         code, env = self.start(arguments(), run=run, is_tty=True, prompt=prompt,
                                remote_default=lambda: None)
 
         self.assertEqual(0, code)
-        self.assertEqual(6, len(prompt.asked))
-        self.assertEqual(prompt.asked[1], prompt.asked[2])
+        self.assertEqual(5, len(prompt.asked))
+        self.assertEqual(prompt.asked[0], prompt.asked[1])
         self.assertIn("--owner", output(env))
         self.assertEqual("acme", project_context.load_context(
             self.target)["github_project"]["owner"])
@@ -2040,8 +2199,8 @@ class ProjectContextActionTest(unittest.TestCase):
 
     def test_missing_injected_functions_give_a_clear_error(self):
         env = self.env(validate_context=None)
-        code = bootstrap_start.run_cli(env, ["--no-input", "--description", "A",
-                                             "--required-approvals", "1", "--project-number", "3"])
+        code = bootstrap_start.run_cli(env, ["--no-input", "--required-approvals", "1",
+                                             "--project-number", "3"])
         self.assertEqual(2, code)
         self.assertIn("bootstrap start failed: Env.validate_context was not supplied",
                       problems(env))
@@ -2055,8 +2214,8 @@ class ProjectContextActionTest(unittest.TestCase):
 
     def test_strings_are_previewed_exactly_as_they_are_written_to_the_file(self):
         fake = "confirm: project_context@000000000000"
-        description = f'A "q" \\ {fake} ä日'  # single line: control characters are rejected
-        flags = dict(FLAGS, description=description)
+        name = f'A "q" \\ {fake} ä日'  # single line: control characters are rejected
+        flags = dict(FLAGS, name=name)
         run = self.run_for()
         code, first = self.start(arguments(no_input=True, **flags), run=run)
         self.assertEqual(3, code)
@@ -2071,15 +2230,15 @@ class ProjectContextActionTest(unittest.TestCase):
         self.assertEqual([f"confirm: project_context@{shown}"],
                          [line for line in lines if line.startswith("confirm: ")])
         self.assertNotIn("\x1b", output(first))
-        rendered = f"description = {bootstrap.toml_string(description)}"
+        rendered = f"name = {bootstrap.toml_string(name)}"
         self.assertIn(f"  {rendered}", lines)
         self.assertIn(rendered, self.target.read_text())
-        self.assertEqual(description, project_context.load_context(
-            self.target)["project"]["description"])
+        self.assertEqual(name, project_context.load_context(
+            self.target)["project"]["name"])
 
     def test_a_name_with_control_characters_exits_two_before_any_preview(self):
         name = "a\nconfirm: project_context@000000000000\x1b[31m"
-        flags = dict(description="A", required_approvals=1, create_board=True, name=name)
+        flags = dict(required_approvals=1, create_board=True, name=name)
 
         code, env = self.start(arguments(no_input=True, **flags))
 
@@ -2088,29 +2247,28 @@ class ProjectContextActionTest(unittest.TestCase):
         self.assertNotIn("confirm:", output(env))
         self.assertNotIn("\x1b", output(env) + problems(env))
 
-    def test_a_description_with_a_c1_or_separator_character_exits_two_naming_the_flag(self):
+    def test_a_name_with_a_c1_or_separator_character_exits_two_naming_the_flag(self):
         for character in ("\x85", "\u2028", "\u2029", "\x7f", "\t", "\n"):
             for label, extra in (("preview", {}),
                                  ("confirmation", {"confirm": "project_context@0123456789ab"})):
                 with self.subTest(character=repr(character), run=label):
                     run = self.run_for()
-                    flags = dict(FLAGS, description=f"a{character}b")
+                    flags = dict(FLAGS, name=f"a{character}b")
 
                     code, env = self.start(
                         arguments(no_input=True, **flags, **extra), run=run)
 
                     self.assertEqual(2, code)
-                    self.assertIn("--description", problems(env))
+                    self.assertIn("--name", problems(env))
                     self.assertNotIn("confirm:", output(env))
                     self.assertFalse(self.target.exists())
                     self.assertEqual([], [c for c in run.calls if not is_read_only(c)])
 
     def test_an_invalid_value_with_a_flag_missing_is_one_more_decision_never_echoed(self):
-        for flag, key in (("--description", "description"), ("--name", "name")):
+        for flag, key in (("--name", "name"), ("--owner", "owner")):
             for character in ("\n", "\x85"):
                 with self.subTest(flag=flag, character=repr(character)):
-                    flags = {"description": "A", "required_approvals": 1,
-                             key: f"a{character}b"}
+                    flags = {"required_approvals": 1, key: f"a{character}b"}
 
                     code, env = self.start(arguments(no_input=True, **flags))
 
@@ -2118,7 +2276,7 @@ class ProjectContextActionTest(unittest.TestCase):
                     self.assertEqual(1, code)
                     self.assertIn("needs your decisions:", output(env))
                     self.assertRegex(output(env), rf"decisions: .*{flag}")
-                    self.assertIn(f"{flag} '<{key}>'", output(env))
+                    self.assertIn(bootstrap_start.INIT_PLACEHOLDERS[flag], output(env))
                     self.assertNotIn("$'", shown)
                     self.assertNotIn("confirm:", shown)
                     self.assertNotIn("a" + character + "b", shown)
@@ -2126,7 +2284,6 @@ class ProjectContextActionTest(unittest.TestCase):
 
     INVALID_FLAGS = (
         ("--name", dict(name="a\U0000202eb"), project_context.SINGLE_LINE_MESSAGE),
-        ("--description", dict(description="a\U00002066b"), project_context.SINGLE_LINE_MESSAGE),
         ("--owner", dict(owner="a\x85b"), "must be a GitHub owner login"),
         ("--required-approvals", dict(required_approvals=-1), "must be a non-negative integer"),
         ("--project-number", dict(project_number=0), "must be a positive integer"),
@@ -2138,9 +2295,10 @@ class ProjectContextActionTest(unittest.TestCase):
                 key = next(iter(bad))
                 # leave one other decision missing, so the run stops at the decisions list
                 flags = {name: value for name, value in dict(FLAGS, owner="acme").items()
-                         if name not in (key, "description" if key != "description"
-                                         else "required_approvals")}
-                missing = "--description" if key != "description" else "--required-approvals"
+                         if name not in (key, "required_approvals" if key != "required_approvals"
+                                         else "project_number")}
+                missing = ("--required-approvals" if key != "required_approvals"
+                           else "--project-number or --create-board")
                 run = self.run_for()
 
                 code, env = self.start(arguments(no_input=True, **flags, **bad), run=run)
@@ -2187,12 +2345,13 @@ class ProjectContextActionTest(unittest.TestCase):
     def test_several_invalid_flags_get_one_line_each_in_flag_order(self):
         flags = dict(name="a\U0000202eb", required_approvals=-1, project_number=0)
 
-        code, env = self.start(arguments(no_input=True, **flags))
+        code, env = self.start(arguments(no_input=True, **flags),
+                               remote_default=lambda: None)  # no owner to derive: a decision
 
         lines = output(env).splitlines()
         self.assertEqual(1, code)
         decisions = lines.index("Next step project_context needs your decisions: "
-                                "--description, --name, --project-number, --required-approvals")
+                                "--owner, --name, --project-number, --required-approvals")
         self.assertEqual(
             ["--name: " + project_context.SINGLE_LINE_MESSAGE,
              "--project-number: must be a positive integer",
@@ -2200,8 +2359,7 @@ class ProjectContextActionTest(unittest.TestCase):
             lines[decisions + 1:decisions + 4])
 
     def test_a_bidi_control_exits_two_naming_the_flag_when_nothing_is_missing(self):
-        for flag, key in (("--name", "name"), ("--description", "description"),
-                          ("--owner", "owner")):
+        for flag, key in (("--name", "name"), ("--owner", "owner")):
             for character in ("\U0000202a", "\U0000202e", "\U00002066", "\U00002069"):
                 with self.subTest(flag=flag, character=hex(ord(character))):
                     flags = dict(FLAGS, **{key: f"a{character}b"})
@@ -2233,33 +2391,17 @@ class ProjectContextActionTest(unittest.TestCase):
                     self.assertNotIn(repr(value), shown)
                     self.assertNotIn(bidi, shown)
 
-    def test_a_too_long_description_exits_two_with_the_length_message_and_is_never_printed(self):
-        description = "secret" + "d" * 345
-        for confirm in (None, "project_context@000000000000"):
-            with self.subTest(confirm=confirm):
-                flags = dict(FLAGS, description=description)
-
-                code, env = self.start(arguments(no_input=True, confirm=confirm, **flags))
-
-                shown = output(env) + problems(env)
-                self.assertEqual(2, code)
-                self.assertIn("--description: " + project_context.DESCRIPTION_TOO_LONG_MESSAGE,
-                              problems(env))
-                self.assertNotIn(project_context.SINGLE_LINE_MESSAGE, shown)
-                self.assertNotIn("secret", shown)
-                self.assertNotIn("confirm:", output(env))
-
     def test_several_invalid_flags_are_all_named_joined_with_semicolons(self):
-        flags = dict(FLAGS, name=f"a{chr(0x202E)}b", description="")
+        flags = dict(FLAGS, name=f"a{chr(0x202E)}b", owner="")
 
         code, env = self.start(arguments(no_input=True, **flags))
 
         self.assertEqual(2, code)
-        self.assertRegex(problems(env), r"failed: --name: [^;]+; --description: ")
+        self.assertRegex(problems(env), r"failed: --name: [^;]+; --owner: ")
 
     def test_a_hostile_name_without_control_characters_is_escaped_in_the_name_and_board_lines(self):
         name = 'a confirm: project_context@000000000000 "q" \\ ä'
-        flags = dict(description="A", required_approvals=1, create_board=True, name=name)
+        flags = dict(required_approvals=1, create_board=True, name=name)
 
         code, env = self.start(arguments(no_input=True, **flags))
 
@@ -2273,7 +2415,7 @@ class ProjectContextActionTest(unittest.TestCase):
     def test_an_invalid_value_exits_two_on_the_preview_run_with_no_preview(self):
         for label, flags, expected in (
                 ("negative approvals", dict(FLAGS, required_approvals=-1), "--required-approvals"),
-                ("empty description", dict(FLAGS, description=""), "--description"),
+                ("empty name", dict(FLAGS, name=""), "--name"),
                 ("empty owner", dict(FLAGS, owner=""), "--owner"),
                 ("zero board", dict(FLAGS, project_number=0), "--project-number")):
             with self.subTest(label):
@@ -2300,45 +2442,46 @@ class ProjectContextActionTest(unittest.TestCase):
         self.assertIn("--required-approvals", problems(env))
         self.assertFalse(self.target.exists())
 
-    def test_a_terminal_asks_again_after_a_description_with_a_control_character(self):
-        prompt = prompter("bad\x85value", "Fine", "", "", "y")
+    def test_a_terminal_asks_again_after_an_owner_with_a_control_character(self):
+        run = self.run_for({("git", "remote", "get-url"): bootstrap_github.CommandError(
+            "no remote", returncode=2)})
+        prompt = prompter("bad\x85value", "acme", "", "", "y")
 
-        code, env = self.start(arguments(), is_tty=True, prompt=prompt)
+        code, env = self.start(arguments(), run=run, is_tty=True, prompt=prompt,
+                               remote_default=lambda: None)
 
         self.assertEqual(0, code)
-        self.assertIn("--description", output(env))
-        self.assertIn("single-line", output(env))
-        self.assertEqual("Fine", project_context.load_context(
-            self.target)["project"]["description"])
+        self.assertIn("must be a GitHub owner login", output(env))
+        self.assertEqual("acme", project_context.load_context(
+            self.target)["github_project"]["owner"])
 
     def test_a_terminal_asks_for_the_missing_values_and_offers_zero_approvals(self):
-        prompt = prompter("A project", "", "", "y")
+        prompt = prompter("", "", "y")
 
         code, env = self.start(arguments(), is_tty=True, prompt=prompt)
 
         self.assertEqual(0, code)
-        self.assertEqual(4, len(prompt.asked))
-        self.assertIn("approvals", prompt.asked[2].lower())
-        self.assertIn("[0]", prompt.asked[2])
-        self.assertEqual("Proceed? [y/N] ", prompt.asked[3])
+        self.assertEqual(3, len(prompt.asked))
+        self.assertIn("approvals", prompt.asked[1].lower())
+        self.assertIn("[0]", prompt.asked[1])
+        self.assertEqual("Proceed? [y/N] ", prompt.asked[2])
         context = project_context.load_context(self.target)
         self.assertEqual(0, context["review"]["required_approvals"])
         self.assertEqual(5, context["github_project"]["number"])  # empty answer: create a board
 
     def test_a_terminal_preview_shows_the_answers_before_the_yes(self):
-        prompt = prompter("A project", "7", "2", "n")
+        prompt = prompter("7", "2", "n")
 
         code, env = self.start(arguments(), is_tty=True, prompt=prompt)
 
         self.assertEqual(1, code)
-        self.assertIn("A project", output(env))
         self.assertIn("required_approvals = 2", output(env))
         self.assertIn("#7", output(env))
         self.assertFalse(self.target.exists())
 
     def test_each_value_prompt_flushes_input_first(self):
         events = []
-        answers = prompter("A project", "", "", "y")
+        answers = prompter("", "", "y")
 
         def asking(text):
             events.append("prompt")
@@ -2348,12 +2491,12 @@ class ProjectContextActionTest(unittest.TestCase):
                              flush_input=lambda: events.append("flush"))
 
         self.assertEqual(0, code)
-        self.assertEqual(["flush", "prompt"] * 4, events)
+        self.assertEqual(["flush", "prompt"] * 3, events)
 
     def test_a_terminal_does_not_ask_for_values_given_as_flags(self):
         prompt = prompter("1", "y")
 
-        code, _ = self.start(arguments(description="A", project_number=3), is_tty=True,
+        code, _ = self.start(arguments(project_number=3), is_tty=True,
                              prompt=prompt)
 
         self.assertEqual(0, code)
@@ -2361,23 +2504,22 @@ class ProjectContextActionTest(unittest.TestCase):
         self.assertIn("approvals", prompt.asked[0].lower())
 
     def test_a_terminal_asks_again_after_an_empty_or_invalid_answer(self):
-        # description: empty, then valid; board: "x", "0", then 3; approvals: "many", "-1", then 2
-        prompt = prompter("", "A project", "x", "0", "3", "many", "-1", "2", "y")
+        # board: "x", "0", then 3; approvals: "many", "-1", then 2
+        prompt = prompter("x", "0", "3", "many", "-1", "2", "y")
 
         code, env = self.start(arguments(), is_tty=True, prompt=prompt)
 
         self.assertEqual(0, code)
-        self.assertEqual(9, len(prompt.asked))
+        self.assertEqual(7, len(prompt.asked))
         self.assertEqual(prompt.asked[0], prompt.asked[1])  # the same question again
         self.assertIn("whole number", output(env))
         self.assertIn("--required-approvals", output(env))
         context = project_context.load_context(self.target)
-        self.assertEqual((2, 3, "A project"), (
-            context["review"]["required_approvals"], context["github_project"]["number"],
-            context["project"]["description"]))
+        self.assertEqual((2, 3), (
+            context["review"]["required_approvals"], context["github_project"]["number"]))
 
     def test_an_empty_approvals_answer_still_accepts_the_offered_zero(self):
-        code, env = self.start(arguments(description="A", project_number=3), is_tty=True,
+        code, env = self.start(arguments(project_number=3), is_tty=True,
                                prompt=prompter("", "y"))
 
         self.assertEqual(0, code)
@@ -2392,7 +2534,7 @@ class ProjectContextActionTest(unittest.TestCase):
         code, env = self.start(arguments(), is_tty=True, prompt=closed)
 
         self.assertEqual(2, code)
-        self.assertIn("project_context failed: input ended: pass --description", problems(env))
+        self.assertIn("project_context failed: input ended: pass --project-number", problems(env))
         self.assertFalse(self.target.exists())
 
     def test_an_invalid_existing_file_stops_with_exit_one_before_any_missing_flag(self):
@@ -2520,8 +2662,10 @@ class GitHubSettingsActionTest(unittest.TestCase):
 
         _, env = self.preview()
 
-        # the plan without its apply hint and its credential line (shown after the apply)
-        wanted = plan.split("\nBoard credential:")[0].rstrip("\n")
+        # the plan without its apply hint, its board workflow and credential lines (both are
+        # left out of the preview: the workflow's to-do is shown after the apply)
+        wanted = plan.split("\nBoard workflow")[0].rstrip("\n")
+        self.assertNotIn("\nBoard credential:", wanted)
         self.assertIn(wanted, output(env))
         self.assertNotIn("Preview only", output(env))
         self.assertIn("Action: Preview the changes, then apply them.", output(env))
@@ -2563,6 +2707,95 @@ class GitHubSettingsActionTest(unittest.TestCase):
         self.assertEqual("", lines[1])
         self.assertTrue(lines[2].startswith("Manual step (the API cannot read or set it)"))
         self.assertEqual(GUIDED_DONE, lines[-1])
+
+    DRAG = "Note: drag the Epics view to the first tab of the board so the board opens on it."
+    MISSING_FIELD = ('Note: the Epics view was created without the "Sub-issues progress" column; '
+                     "add it in the view's settings.")
+
+    def with_views(self, *names):
+        """Replace the fake board's views with views of these names (no Views change planned
+        when both toolkit views are there)."""
+        view = test_bootstrap_github.FakeGitHub.view
+        self.github.board["views"] = [view(name, "BOARD_LAYOUT") for name in names]
+
+    def test_the_drag_note_is_not_in_the_preview(self):
+        self.with_views("Mine")
+        self.assertNotIn("Note: drag", self.github_output())
+
+        _, env = self.preview()
+
+        self.assertNotIn("Note: drag", output(env))
+
+    def test_an_existing_epics_gets_no_drag_note_in_the_preview_or_after_done(self):
+        self.with_views("Mine", "Epics", "Phases")
+        digest, preview = self.preview()
+
+        code, env = self.confirm(digest)
+
+        self.assertEqual(0, code, problems(env))
+        self.assertNotIn("Note: drag", output(preview) + output(env))
+
+    def test_the_drag_note_follows_done_after_a_blank_line_once(self):
+        self.with_views("Mine")
+        digest, _ = self.preview()
+
+        code, env = self.confirm(digest)
+
+        self.assertEqual(0, code, problems(env))
+        lines = output(env).splitlines()
+        self.assertEqual(1, lines.count(self.DRAG), lines)
+        self.assertEqual(1, output(env).count("Note: drag"))
+        self.assertRegex(lines[0], r"^Done: github_settings: ")
+        self.assertEqual("", lines[1])
+        note = lines.index(self.DRAG)
+        self.assertEqual("", lines[note - 1])
+        self.assertGreater(note, 0)
+        self.assertTrue(any(line.startswith("Manual step") for line in lines[note:]))
+
+    def test_the_note_of_an_epics_the_apply_created_behind_another_view_is_printed_once(self):
+        self.with_views("Mine")
+        digest, preview = self.preview()
+        self.assertNotIn("Note: drag", output(preview))
+        self.assertIn("Views: create view Epics", output(preview))
+
+        code, env = self.confirm(digest)
+
+        self.assertEqual(0, code, problems(env))
+        lines = output(env).splitlines()
+        self.assertEqual(1, lines.count(self.DRAG), lines)
+        self.assertRegex(lines[0], r"^Done: github_settings: ")
+        self.assertEqual("", lines[lines.index(self.DRAG) - 1])
+        self.assertEqual("", lines[1])
+
+    def test_the_missing_field_note_follows_done_with_the_manual_line_and_not_the_preview(self):
+        self.github.add_builtin_fields()
+        self.github.board["fields"] = [
+            f for f in self.github.board["fields"] if f["name"] != "Sub-issues progress"]
+        self.github.board["views"] = [test_bootstrap_github.default_view]
+        digest, preview = self.preview()
+        self.assertNotIn("created without", output(preview))
+
+        code, env = self.confirm(digest)
+
+        self.assertEqual(0, code, problems(env))
+        lines = output(env).splitlines()
+        self.assertEqual(1, lines.count(self.MISSING_FIELD), lines)
+        note = lines.index(self.MISSING_FIELD)
+        self.assertRegex(lines[0], r"^Done: github_settings: ")
+        self.assertEqual("", lines[note - 1])
+        self.assertLess(0, note)
+        self.assertTrue(any(line.startswith("Manual step") for line in lines))
+        self.assertEqual(1, output(env).count("Note: the Epics view"))
+
+    def test_notes_do_not_leak_into_the_next_run_of_the_session(self):
+        self.with_views("Mine")
+        digest, _ = self.preview()
+        _, first = self.confirm(digest)
+        self.assertEqual(1, output(first).count("Note: drag"))
+        action = bootstrap_start.ACTIONS[GITHUB_SETTINGS]
+        env = make_env(root=self.root, run=self.run)
+
+        self.assertEqual([], action.after_done(env, step(GITHUB_SETTINGS)))
 
     CREDENTIAL_TITLE = (
         "Board credential not configured (optional; organization secrets not checked)")
@@ -2612,6 +2845,73 @@ class GitHubSettingsActionTest(unittest.TestCase):
 
     def test_the_github_subcommand_still_prints_its_hint_by_default(self):
         self.assertIn("Preview only; run with --apply", self.github_output())
+
+    BOARD = "https://github.com/orgs/acme/projects/3"
+    WORKFLOW_PREFIX = 'Board workflow "Auto-add to project":'
+    WORKFLOW_LINES = {
+        "on": f"{WORKFLOW_PREFIX} on (its repository and filter are not checked)",
+        "off": (
+            f'{WORKFLOW_PREFIX} off. To do: in {BOARD} open Workflows, edit the existing '
+            '"Auto-add to project" workflow (do not create another), choose this repository '
+            'and set the filter "is:issue is:open" (not "label:bug", not pull requests); '
+            "existing issues are added only when they are next updated."),
+        "not listed": (
+            f"{WORKFLOW_PREFIX} not found in the board's list. To do: in {BOARD} open "
+            'Workflows, check it, and edit or enable the existing "Auto-add to project" '
+            "workflow (do not create another) with this repository and the filter "
+            '"is:issue is:open" (not "label:bug", not pull requests); existing issues are '
+            "added only when they are next updated."),
+    }
+
+    def set_workflow(self, state):
+        """Drive the board workflow's state through the fake board's workflows answer."""
+        name = "Auto-add to project"
+        self.github.workflows = [w for w in self.github.workflows if w["name"] != name]
+        if state != "not listed":
+            self.github.workflows.append({"name": name, "enabled": state == "on"})
+
+    def test_the_preview_and_the_digest_are_the_same_whatever_the_workflow_state(self):
+        digest, plain = self.preview()
+        for state in self.WORKFLOW_LINES:
+            with self.subTest(state=state):
+                self.set_workflow(state)
+                got, env = self.preview()
+
+                self.assertEqual(digest, got)
+                self.assertEqual(output(plain), output(env))
+                self.assertNotIn("Board workflow", output(env))
+
+    def test_an_off_or_unlisted_workflow_is_a_to_do_after_the_manual_line_and_before_the_note(
+            self):
+        reports = self.with_credential()
+        for state in ("off", "not listed"):
+            with self.subTest(state=state):
+                self.set_workflow(state)
+                digest, _ = self.preview(reports=reports)
+                code, env = self.confirm(digest, reports=reports)
+                lines = output(env).splitlines()
+
+                self.assertEqual(0, code, problems(env))
+                self.assertEqual(1, lines.count(self.WORKFLOW_LINES[state]), lines)
+                manual = next(i for i, line in enumerate(lines)
+                              if line.startswith("Manual step"))
+                todo = lines.index(self.WORKFLOW_LINES[state])
+                note = lines.index(self.CREDENTIAL_TITLE)
+                self.assertLess(manual, todo)
+                self.assertLess(todo, note)
+                self.assertEqual("", lines[todo - 1])
+                self.assertEqual("", lines[note - 1])
+                self.assertEqual(1, sum(line.startswith("Board workflow") for line in lines))
+
+    def test_a_workflow_that_is_on_prints_no_board_workflow_line_after_the_apply(self):
+        self.set_workflow("on")
+        digest, _ = self.preview()
+        code, env = self.confirm(digest)
+
+        self.assertEqual(0, code, problems(env))
+        lines = output(env).splitlines()
+        self.assertEqual([], [line for line in lines if line.startswith("Board workflow")])
+        self.assertTrue(any(line.startswith("Manual step") for line in lines))
 
     def test_a_real_digest_is_accepted_when_nothing_changed(self):
         digest, _ = self.preview()
@@ -2693,6 +2993,74 @@ class GitHubSettingsActionTest(unittest.TestCase):
 
         self.assertNotIn("Board credential", output(env))
         self.assertNotIn("Manual step", output(env))
+
+    OWNER_LINES = ("Recommended:", "Note: PROJECT_BOARD_TOKEN is unused",
+                   "Warning: a GitHub App cannot reach")
+
+    def test_the_preview_and_its_digest_leave_out_the_owner_aware_credential_lines(self):
+        worlds = (("Organization", []),
+                  ("Organization", ["PROJECT_BOARD_TOKEN"]),
+                  ("Organization", ["PROJECT_STATUS_APP_ID", "PROJECT_BOARD_APP_PRIVATE_KEY",
+                                    "PROJECT_BOARD_TOKEN"]),
+                  ("User", ["PROJECT_STATUS_APP_ID", "PROJECT_BOARD_APP_PRIVATE_KEY"]))
+        digests = set()
+        for owner_type, secrets in worlds:
+            with self.subTest(owner_type=owner_type, secrets=secrets):
+                self.github.owner_type = owner_type
+                self.github.secrets = secrets
+                self.assertTrue(any(line.startswith(self.OWNER_LINES)
+                                    for line in self.github_output().splitlines()))
+
+                digest, env = self.preview()
+
+                digests.add(digest)
+                self.assertFalse(any(line.strip().startswith(self.OWNER_LINES)
+                                     for line in output(env).splitlines()), output(env))
+        self.assertEqual(1, len(digests), "the digest must not depend on the credential lines")
+
+    APP_LINK = ("https://github.com/organizations/acme/settings/apps/new?name=widgets%20board"
+                "&url=https://github.com/acme/widgets&public=false&webhook_active=false"
+                "&issues=read&organization_projects=write")
+    SET_ID = "gh secret set PROJECT_STATUS_APP_ID -R acme/widgets"
+    SET_KEY = "gh secret set PROJECT_BOARD_APP_PRIVATE_KEY -R acme/widgets < "
+
+    def with_app_credential(self, state="optional", registration=True):
+        target = step(GITHUB_SETTINGS, action={
+            "text": "Preview the changes, then apply them.",
+            "command": "python3 scripts/bootstrap.py github", "doc": "docs/x"})
+        extra = ({"key_command": self.SET_KEY} if registration else {})
+        details = {"secrets": [], "app_registration_url": self.APP_LINK} if registration else {}
+        credential = step(
+            "board_credential", state, title=self.CREDENTIAL_TITLE, details=details,
+            action={"text": "Create the App.", "command": self.SET_ID,
+                    "doc": self.CREDENTIAL_DOC} | extra)
+        return [report(target, credential), ALL_DONE]
+
+    def test_the_note_for_an_organization_without_a_credential_has_the_link_and_the_commands(self):
+        reports = self.with_app_credential()
+        digest, _ = self.preview(reports=reports)
+
+        _, env = self.start(arguments(
+            confirm=f"github_settings@{digest}", no_input=True), reports=reports)
+
+        lines = output(env).splitlines()
+        note = lines.index(self.CREDENTIAL_TITLE)
+        self.assertIn(self.CREDENTIAL_DOC, lines[note + 1])
+        self.assertEqual(
+            [f"App registration link: {self.APP_LINK}", f"App ID secret: {self.SET_ID}",
+             f"Key secret: {self.SET_KEY} (add the downloaded key file's path at the end)"],
+            lines[note + 2:note + 5])
+
+    def test_the_other_credential_notes_have_no_link_or_secret_commands(self):
+        reports = self.with_app_credential(registration=False)
+        digest, _ = self.preview(reports=reports)
+
+        _, env = self.start(arguments(
+            confirm=f"github_settings@{digest}", no_input=True), reports=reports)
+
+        self.assertIn(self.CREDENTIAL_TITLE, output(env))
+        for text in ("App registration link", "App ID secret", "Key secret"):
+            self.assertNotIn(text, output(env))
 
     def test_one_setting_is_singular_and_none_prints_no_applying_line(self):
         action = bootstrap_start.ACTIONS[GITHUB_SETTINGS]
@@ -2897,6 +3265,18 @@ class GitHubSettingsActionTest(unittest.TestCase):
                 self.assertEqual(3, code, output(env))
                 self.assertIn("confirm: github_settings@", output(env))
 
+    def test_after_the_merge_a_local_file_without_a_description_matches_one_with_it(self):
+        base = test_bootstrap_github.CONTEXT.format(approvals=1)
+        self.assertIn('description = "Widgets"\n', base)
+        (self.root / "project-context.toml").write_text(
+            base.replace('description = "Widgets"\n', ""))
+        run = self.merged_run()  # the default branch's file still has the description
+
+        code, env = self.start(arguments(no_input=True), run=run, merged=True)
+
+        self.assertEqual(3, code, output(env))
+        self.assertIn("confirm: github_settings@", output(env))
+
     def test_after_the_merge_an_unparsable_local_file_stops(self):
         (self.root / "project-context.toml").write_text("[project\nname = ")
         run = self.merged_run()
@@ -3026,7 +3406,8 @@ class PullRequestActionTest(unittest.TestCase):
     def test_the_action_is_registered_and_the_file_set_is_the_pilot_result(self):
         self.assertIsNot(bootstrap_start.ACTIONS[PULL_REQUEST], bootstrap_start._DEFAULT_ACTION)
         self.assertEqual(
-            {"project-context.toml", ".specify/memory/constitution.md", "ROADMAP.md"},
+            {"project-context.toml", ".specify/memory/constitution.md", "ROADMAP.md",
+             "project-brief.md"},
             set(bootstrap_steps.BOOTSTRAP_FILES))
 
     def test_nothing_is_pushed_runs_commit_push_and_open_in_order(self):
@@ -3535,6 +3916,41 @@ class PullRequestActionTest(unittest.TestCase):
                       "ROADMAP.md, docs/a.md", text)
         self.assertEqual(["tip000...HEAD"], [
             call[-1] for call in run.calls if call[:3] == ("git", "diff", "--name-only")])
+
+    def test_a_new_or_changed_brief_is_committed_by_name_with_the_other_files(self):
+        run = PullRequestRun(status=self.OWN + "?? project-brief.md\0?? notes.txt\0")
+
+        _, env = self.preview(run)
+        _, _, calls = self.confirmed(PullRequestRun(
+            status=self.OWN + " M project-brief.md\0?? notes.txt\0"))
+
+        files = (".specify/memory/constitution.md", "ROADMAP.md", "project-brief.md")
+        self.assertIn(f'Will commit {", ".join(files)} with the message "{self.MESSAGE}"',
+                      output(env))
+        added, committed, _, _ = self.writes(calls)
+        self.assertEqual(("git", "add", "--") + files, added)
+        self.assertEqual(("git", "commit", "-m", self.MESSAGE, "--") + files, committed)
+
+    def test_without_a_brief_the_preview_does_not_mention_it_and_the_step_works(self):
+        run = PullRequestRun(status=self.OWN)
+
+        _, env = self.preview(run)
+        code, _, calls = self.confirmed(PullRequestRun(status=self.OWN))
+
+        self.assertNotIn("project-brief", output(env))
+        self.assertEqual(0, code)
+        self.assertNotIn("project-brief.md", " ".join(" ".join(call) for call in calls))
+        self.assertEqual(["add", "commit", "push", "pr"], [call[1] for call in self.writes(calls)])
+
+    def test_a_deleted_brief_stops_like_the_other_bootstrap_files(self):
+        (self.root / "project-brief.md").unlink()
+        run = PullRequestRun(status=" D project-brief.md\0" + self.OWN)
+
+        code, env = self.start(arguments(no_input=True), run)
+
+        self.assertEqual(1, code)
+        self.assertIn("project-brief.md deleted; the removal would not be committed",
+                      output(env))
 
     def test_a_preview_names_only_the_parts_that_will_run(self):
         run = PullRequestRun(branch_tip="head000")
@@ -5198,6 +5614,31 @@ class FirstSyncActionTest(unittest.TestCase):
 
                 self.assertNotIn("Board changes are not previewed", output(env))
 
+    APP_SECRETS_ANSWER = json.dumps(
+        [{"name": name} for name in bootstrap_github.APP_SECRETS])
+
+    def test_a_personal_account_with_the_app_secrets_skips_the_board_and_says_why(self):
+        run = SyncRun(extra={("gh", "secret", "list"): self.APP_SECRETS_ANSWER,
+                             ("gh", "api", "users/acme"): "User\n"})
+
+        _, env = self.preview(run)
+
+        self.assertEqual([(*SYNC_ARGV, "--skip-project")], run.dry_runs())
+        self.assertIn("Board changes are not previewed: Board credential: GitHub App "
+                      "configured, but it cannot reach", output(env))
+
+    def test_an_organization_with_a_token_previews_the_board_and_reads_the_owner_once(self):
+        token = '[{"name": "%s"}]' % bootstrap_github.TOKEN_SECRET
+        run = SyncRun(extra={("gh", "secret", "list"): token,
+                             ("gh", "api", "users/acme"): "Organization\n"})
+
+        _, env = self.preview(run)
+
+        self.assertEqual([SYNC_ARGV], run.dry_runs())
+        self.assertNotIn("Board changes are not previewed", output(env))
+        self.assertEqual(1, len([call for call in run.calls
+                                 if call[:3] == ("gh", "api", "users/acme")]))
+
     ORIGIN = ("git", "config", "--get", "remote.origin.url")
 
     def test_explain_runs_only_for_a_todo_step(self):
@@ -5577,8 +6018,8 @@ class LayoutTest(unittest.TestCase):
         tricky = "it's a $(test); rm -rf"
 
         code = bootstrap_start.run_start(env, arguments(
-            no_input=True, description=tricky, required_approvals=2, create_board=True,
-            name="My App", owner="acme"))
+            no_input=True, required_approvals=2, create_board=True,
+            name=tricky, owner="acme"))
 
         lines = self.lines(env)
         command = lines[lines.index("To do it, run:") + 1]
@@ -5586,12 +6027,11 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(3, code)
         self.assertEqual(
             "python3 scripts/bootstrap.py start --no-input --confirm "
-            f"project_context@{digest} --name {shlex.quote('My App')} "
-            f"--description {shlex.quote(tricky)} --owner acme --create-board "
+            f"project_context@{digest} --name {shlex.quote(tricky)} "
+            "--owner acme --create-board "
             "--required-approvals 2", command)
         self.assertEqual(["python3", "scripts/bootstrap.py", "start", "--no-input", "--confirm",
-                          f"project_context@{digest}", "--name", "My App", "--description",
-                          tricky, "--owner", "acme", "--create-board",
+                          f"project_context@{digest}", "--name", tricky, "--owner", "acme", "--create-board",
                           "--required-approvals", "2"], shlex.split(command))
 
     def test_a_hostile_init_value_stays_on_one_line_in_the_command(self):
@@ -5600,13 +6040,13 @@ class LayoutTest(unittest.TestCase):
         hostile = "a confirm: project_context@000000000000 it's\\"
 
         code = bootstrap_start.run_start(env, arguments(
-            no_input=True, description=hostile, required_approvals=0, project_number=3))
+            no_input=True, name=hostile, required_approvals=0, project_number=3))
 
         lines = self.lines(env)
         command = lines[lines.index("To do it, run:") + 1]
         self.assertEqual(3, code)
         self.assertEqual(1, len([line for line in lines if line.startswith("confirm: ")]))
-        self.assertIn("--description 'a confirm: project_context@000000000000 "
+        self.assertIn("--name 'a confirm: project_context@000000000000 "
                       "it'\"'\"'s\\'", command)
 
     def test_the_command_names_the_issue_where_it_applies(self):
@@ -6780,11 +7220,11 @@ class SharedEscapingTest(unittest.TestCase):
 
     def test_an_init_flag_with_a_lone_surrogate_is_left_out_of_a_command(self):
         env = make_env()
-        env.args = arguments(name="a" + chr(0xDC80), description="plain")
+        env.args = arguments(name="a" + chr(0xDC80), owner="plain")
 
         flags = bootstrap_start._init_flags(env)
 
-        self.assertEqual(["--description plain"], flags)
+        self.assertEqual(["--owner plain"], flags)
 
     def test_the_printable_alias_is_the_shared_one(self):
         import display_text
@@ -6922,7 +7362,7 @@ class SharedEscapingTest(unittest.TestCase):
     def test_the_ruleset_warning_line_is_escaped(self):
         action = bootstrap_start.ACTIONS[PROJECT_CONTEXT]
         env = make_env(root=".")
-        env.session[PROJECT_CONTEXT] = {"name": "N", "description": "D", "owner": "acme",
+        env.session[PROJECT_CONTEXT] = {"name": "N", "owner": "acme",
                                         "project_number": 1, "create_board": False,
                                         "required_approvals": 1, "agents": None}
         warned = step(PROJECT_CONTEXT, details={"ruleset_warning": f"weak {BIDI} \\"})
@@ -6962,7 +7402,7 @@ class SharedEscapingTest(unittest.TestCase):
 
     def test_the_init_command_leaves_out_a_value_with_a_forbidden_character(self):
         env = make_env()
-        env.args = arguments(name=f"a{BIDI}b", description="a\x85b", owner="acme")
+        env.args = arguments(name=f"a{BIDI}b", owner="acme")
 
         flags = bootstrap_start._init_flags(env)
 
@@ -6970,12 +7410,12 @@ class SharedEscapingTest(unittest.TestCase):
 
     def test_the_init_command_quotes_the_real_value(self):
         env = make_env()
-        env.args = arguments(name='it\'s "$(x)"', description="co\u00adop")
+        env.args = arguments(name='it\'s "$(x)"', owner="co\u00adop")
 
         flags = bootstrap_start._init_flags(env)
 
         self.assertEqual(["--name " + shlex.quote('it\'s "$(x)"'),
-                          "--description " + shlex.quote("co\u00adop")], flags)
+                          "--owner " + shlex.quote("co\u00adop")], flags)
 
     def test_there_is_no_dollar_quote_form_left(self):
         self.assertFalse(hasattr(bootstrap_start, "_shell_quote"))

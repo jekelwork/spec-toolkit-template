@@ -40,8 +40,12 @@ class RulesetCheckWorkflowTest(unittest.TestCase):
         self.assertIsNotNone(skip)
         self.assertIn("::notice::", skip.group(0))
         # The executable line, not the mention in the header comment.
-        run_line = text.index("\n            python3 scripts/bootstrap.py github --check\n")
+        run_line = text.index("\n            python3 scripts/bootstrap.py github --check --no-board\n")
         self.assertLess(skip.start(), run_line)
+
+    def test_check_skips_the_board_so_the_token_needs_no_projects_access(self):
+        text = read_workflow()
+        self.assertNotIn("\n            python3 scripts/bootstrap.py github --check\n", text)
 
     def test_check_step_runs_only_for_push_or_same_repository_non_dependabot(self):
         text = read_workflow()

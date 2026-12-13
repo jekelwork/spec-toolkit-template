@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import check_roadmap_dependencies as dependencies
+
 
 SCRIPT = Path(__file__).with_name('check_roadmap_dependencies.py')
 
@@ -713,6 +715,40 @@ class DependencyCliTest(unittest.TestCase):
                             'depends on')
         self.assert_invalid(entry('001', notes='Background') +
                             '* **Depends on:** 002\n' + entry('002'), 'depends on')
+
+
+class EvaluateAssessTest(unittest.TestCase):
+    ROADMAP = (
+        '## Planned Specs\n\n### Foundation\n\n'
+        + entry('001', depends='002, 003')
+        + entry('002', status='implemented')
+        + entry('003', status='planned')
+    )
+
+    def parsed(self):
+        return dependencies.parse_roadmap(self.ROADMAP, {})
+
+    def test_assess_callback_overrides_the_roadmap_status_text(self):
+        def assess(prerequisite):
+            return {'satisfied': prerequisite == '003', 'condition': f'live check of {prerequisite}'}
+
+        data = dependencies.evaluate(self.parsed(), '001', assess=assess)
+        self.assertEqual(data['result'], 'blocked')
+        self.assertEqual([d['satisfied'] for d in data['dependencies']], [False, True])
+        self.assertEqual([d['condition'] for d in data['dependencies']],
+                         ['live check of 002', 'live check of 003'])
+        self.assertEqual([d['status'] for d in data['dependencies']], ['implemented', 'planned'])
+
+    def test_assess_callback_can_make_a_planned_prerequisite_satisfied(self):
+        data = dependencies.evaluate(
+            self.parsed(), '001',
+            assess=lambda prerequisite: {'satisfied': True, 'condition': 'live'})
+        self.assertEqual(data['result'], 'ready')
+
+    def test_without_assess_the_roadmap_status_text_decides(self):
+        data = dependencies.evaluate(self.parsed(), '001')
+        self.assertEqual(data['result'], 'blocked')
+        self.assertEqual([d['satisfied'] for d in data['dependencies']], [True, False])
 
 
 class FieldRegexPerformanceTest(unittest.TestCase):

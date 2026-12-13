@@ -19,23 +19,30 @@ const PATTERNS = [
   ],
   [/sk-ant-[A-Za-z0-9_-]{20,}/, 'Anthropic API key'],
   [/sk-(?:(?:proj|svcacct)-)?[A-Za-z0-9_-]{32,}/, 'OpenAI-style API key'],
-  // The lookbehind anchors each base64url run to one start, which avoids quadratic backtracking.
-  // The bounded prefix still catches a JWT glued to up to 16 base64url characters, such as
-  // `%20`, `\n` or `token_` before it.
+  // Each attempt starts at the start of a base64url run (the lookbehind), and the lookahead checks that
+  // the run's first dot-free segment holds `eyJ` plus 10 more characters, so a JWT glued to any prefix
+  // is found without quadratic backtracking.
   [
-    /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{0,16}?eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/,
+    /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*?eyJ[A-Za-z0-9_-]{10})[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/,
     'JWT',
   ],
-  [/(client_secret|CLIENT_SECRET)\s*[=:]\s*['"]?[A-Za-z0-9~._-]{20,}/, 'client secret assignment'],
+  [
+    /(?:[Cc]lient[_-]?[Ss]ecret|CLIENT[_-]?SECRET)['"]?\s*[=:]\s*['"]?[A-Za-z0-9~._-]{20,}/,
+    'client secret assignment',
+  ],
   [/AccountKey=[A-Za-z0-9+/=]{60,}/, 'Azure storage account key'],
 ]
 
-// Every size: a secret in a large file is as leaked as one in a small file. Binary files are
-// skipped below, by content.
+// Every file and every size: a secret in a large or binary file is as leaked as one in a small text file.
+// A path that does not exist (a deleted file) is skipped; any other error is reported, never skipped.
+let failed = false
 const files = process.argv.slice(2).filter((f) => {
   try {
     return statSync(f).isFile()
-  } catch {
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false
+    console.error(`✖ ${f}: cannot be read (${error?.code ?? 'unknown error'}); check it by hand`)
+    failed = true
     return false
   }
 })
@@ -59,26 +66,40 @@ function lineIndexOf(starts, offset) {
   return lo
 }
 
-let failed = false
 for (const file of files) {
-  if (/(^|\/)check-secrets\.mjs$/.test(file)) continue
-  const buf = readFileSync(file)
-  if (buf.includes(0)) continue // binary
-  const text = buf.toString('utf8')
-  const lineStarts = findLineStarts(text)
-  for (const [re, label] of PATTERNS) {
-    // Every match, not the first: a fixture marked `secret-scan:ignore` early in a file must not hide a
-    // real key further down it.
-    for (const m of text.matchAll(new RegExp(re.source, 'g'))) {
-      const index = lineIndexOf(lineStarts, m.index)
-      const line = index + 1
-      const end = text.indexOf('\n', lineStarts[index])
-      const lineText = text.slice(lineStarts[index], end === -1 ? text.length : end)
-      // Deliberate fixtures (tests, docs) opt out per line with this marker.
-      if (lineText.includes('secret-scan:ignore')) continue
-      console.error(`✖ ${file}:${line}: looks like a ${label}`)
-      failed = true
+  try {
+    const buf = readFileSync(file)
+    let text = buf.toString('utf8')
+    // Scan every file. With NUL bytes in it, such as UTF-16 text, scan the text with the NULs removed;
+    // that leaves the line breaks, so line numbers stay right for ASCII text. Because NULs are removed
+    // before matching, patterns must not depend on what follows the value.
+    if (buf.includes(0)) text = text.replaceAll('\0', '')
+    const lineStarts = findLineStarts(text)
+    for (const [re, label] of PATTERNS) {
+      // Every match, not the first: a fixture marked `secret-scan:ignore` early in a file must not hide a
+      // real key further down it.
+      for (const m of text.matchAll(new RegExp(re.source, 'g'))) {
+        const index = lineIndexOf(lineStarts, m.index)
+        const line = index + 1
+        const end = text.indexOf('\n', lineStarts[index])
+        const lineText = text.slice(lineStarts[index], end === -1 ? text.length : end)
+        // Deliberate fixtures (tests, docs) opt out with this marker after the value, on the same line.
+        const matchEnd = m.index + m[0].length - lineStarts[index]
+        if (lineText.indexOf('secret-scan:ignore', matchEnd) !== -1) continue
+        console.error(`✖ ${file}:${line}: looks like a ${label}`)
+        failed = true
+      }
     }
+  } catch (error) {
+    // A token-like run of millions of characters overflows the regex engine's stack.
+    if (error instanceof RangeError && !error.code) {
+      console.error(`✖ ${file}: has a token-like run too long to scan; check it by hand`)
+    } else {
+      console.error(
+        `✖ ${file}: could not be scanned (${error?.code ?? error?.message ?? 'unknown error'}); check it by hand`,
+      )
+    }
+    failed = true
   }
 }
 if (failed) {

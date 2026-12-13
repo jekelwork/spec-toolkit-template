@@ -25,6 +25,20 @@ hooks:
       description: Run the read-only cross-artifact consistency analysis across spec.md,
         plan.md, and tasks.md on the Phase 1 implementation branch after the initial
         tasks.md generation.
+  after_clarify:
+    - extension: clarify-record
+      command: clarify-record.ensure
+      enabled: true
+      optional: false
+      priority: 10
+      description: Add a Clarifications section to spec.md when clarify recorded none, so the plan check can tell clarify ran.
+  after_plan:
+    - extension: blast-radius
+      command: blast-radius.plan
+      enabled: true
+      optional: false
+      priority: 10
+      description: Write the Blast radius section into the feature's plan.md after planning.
   after_specify:
     - extension: speckit-clarify
       command: speckit.clarify

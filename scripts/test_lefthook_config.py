@@ -1,6 +1,7 @@
 """Guards lefthook.yml settings that keep the Git hooks from failing open."""
 
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,6 +35,9 @@ class LefthookConfigTest(unittest.TestCase):
         # node_modules). With it, the hook exits 1 and the commit is refused.
         self.assertRegex(self.text, r"(?m)^assert_lefthook_installed: true[ \t]*(#.*)?$")
 
+    def test_the_pre_commit_prettier_glob_covers_yaml_and_json(self):
+        self.assertRegex(self.text, r"glob: '\*\.\{yml,yaml,json\}'")
+
     @unittest.skipUnless(LEFTHOOK_SCHEMA.exists(), "lefthook is not installed (run npm ci)")
     def test_installed_lefthook_knows_the_setting(self):
         # An older lefthook ignores unknown keys silently, so the hooks would fail open again.
@@ -51,6 +55,24 @@ class LefthookConfigTest(unittest.TestCase):
             self.assertEqual(schema_keys(path), {"colors"})
             path.write_text(json.dumps(through_ref))
             self.assertIn("assert_lefthook_installed", schema_keys(path))
+
+
+class YamlAndJsonFormatCheckTest(unittest.TestCase):
+    def test_prettierignore_leaves_out_the_spec_kit_json(self):
+        lines = (ROOT / ".prettierignore").read_text(encoding="utf-8").splitlines()
+        for entry in (".specify/integration.json", ".specify/init-options.json",
+                      ".specify/integrations/*.json"):
+            with self.subTest(entry=entry):
+                self.assertIn(entry, lines)
+
+    def test_the_toolkit_workflow_has_the_format_job(self):
+        text = (ROOT / ".github" / "workflows" / "toolkit.yml").read_text(encoding="utf-8")
+        self.assertIn("\n    name: YAML and JSON format\n", text)
+        job = re.split(r"\n  [a-z-]+:\n", text.split("\n    name: YAML and JSON format\n")[1])[0]
+        self.assertIn("permissions:\n      contents: read", job)
+        self.assertIn("npm ci --ignore-scripts", job)
+        self.assertIn("npx --no-install prettier --check", job)
+        self.assertIn("git ls-files -z '*.yml' '*.yaml' '*.json'", job)
 
 
 if __name__ == "__main__":

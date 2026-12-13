@@ -491,8 +491,48 @@ class ValidateSpecBranchCommandTest(unittest.TestCase):
         self.assertIn("Only Spec Kit branches", result.stderr)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class PhaseTitleFormsTest(unittest.TestCase):
+    """Both Phase title forms match their branch (specs/007 contracts/phase-titles.md)."""
+
+    NEW_TITLE = "007 \u00b7 Phase 1: Kickoff \u2014 X"
+
+    def test_new_form_title_matches_its_phase_number(self):
+        self.assertTrue(pr_conventions.phase_title_matches_number(self.NEW_TITLE, 1))
+
+    def test_old_form_title_still_matches(self):
+        self.assertTrue(
+            pr_conventions.phase_title_matches_number("Phase 2: Board views", 2)
+        )
+
+    def test_the_roadmap_id_is_never_read_as_a_phase_number(self):
+        self.assertFalse(
+            pr_conventions.phase_title_matches_number(
+                "002 \u00b7 Phase 1: Kickoff \u2014 X", 2
+            )
+        )
+
+    def test_a_title_without_the_colon_does_not_match(self):
+        self.assertFalse(
+            pr_conventions.phase_title_matches_number("007 \u00b7 Phase 1 Kickoff", 1)
+        )
+
+    def test_githubs_suggested_branch_for_a_new_form_title_validates(self):
+        metadata = pr_conventions.parse_branch("212-007-phase-1-kickoff-x")
+
+        self.assertEqual("phase", metadata.branch_type)
+        self.assertEqual(1, metadata.phase_number)
+        pr_conventions.validate_issue(metadata, self.NEW_TITLE, "OPEN")
+
+    def test_branch_for_the_old_form_title_validates(self):
+        metadata = pr_conventions.parse_branch("212-phase-2-board-views")
+
+        pr_conventions.validate_issue(metadata, "Phase 2: Board views", "OPEN")
+
+    def test_branch_for_another_phase_is_rejected_for_the_new_form_title(self):
+        metadata = pr_conventions.parse_branch("212-phase-2-board-views")
+
+        with self.assertRaises(pr_conventions.ConventionError):
+            pr_conventions.validate_issue(metadata, self.NEW_TITLE, "OPEN")
 
 
 class PhaseReferenceTest(unittest.TestCase):
@@ -550,3 +590,322 @@ class PhaseReferenceTest(unittest.TestCase):
 
         self.assertIn("steps.branch.outputs.branch-type == 'phase'", text)
         self.assertIn("--phase", text)
+
+    def test_the_workflow_checks_the_door_line_before_the_rule_change_step_on_every_branch_type(self):
+        text = (SCRIPT.parent.parent / ".github/workflows/pr-conventions.yml").read_text(
+            encoding="utf-8"
+        )
+        steps = text.split("\n      - ")
+        # The rule change step follows it (and runs always), so the door step is the second last.
+        last = steps[-2]
+
+        self.assertIn("check-merge-danger", last)
+        self.assertIn('--body-file "$body_file"', last)
+        self.assertIn('"$BRANCH_NAME"', last)
+        self.assertNotIn("${{", last.split("run:")[1])  # inputs come in through env: only
+        self.assertNotIn("if:", last.split("run:")[0])
+        self.assertEqual(1, text.count("pr_conventions.py check-merge-danger"))
+        self.assertIn("env -u GH_TOKEN python3", last)
+
+
+FILLED_BODY = """Closes #12
+
+## Merge danger
+
+**Door:** two-way — revert the commit.
+
+**Blast radius:** the docs page only.
+"""
+
+
+class MergeDangerDoorTest(unittest.TestCase):
+    def check(self, body, branch="12-chore-add-template"):
+        return pr_conventions.check_merge_danger_door(body, branch)
+
+    def test_accepts_one_way_and_two_way(self):
+        for line in ("**Door:** one-way — a published file cannot be recalled",
+                     "**Door:** two-way",
+                     "Door: two-way - revert it",
+                     "**Door: one-way**",
+                     "Door: two-way (behind a flag)",
+                     "- **Door**: two-way",
+                     "* Door: one-way",
+                     "   Door: two-way"):
+            with self.subTest(line=line):
+                self.assertIn(self.check(f"text\n\n{line}\n"), ("one-way", "two-way"))
+
+    def test_accepts_the_filled_example(self):
+        self.assertEqual("two-way", self.check(FILLED_BODY))
+
+    def test_rejects_a_body_without_a_door_line(self):
+        with self.assertRaisesRegex(pr_conventions.ConventionError, "^Merge danger check failed"):
+            self.check("Closes #12\n\n## Summary\n\nA change.\n")
+
+    def test_rejects_the_unfilled_placeholder_and_unknown_values(self):
+        for line in ("**Door:** one-way | two-way — <how a mistake is undone>",
+                     "**Door:** maybe",
+                     "**Door:** one-wayish",
+                     "**Door:**",
+                     "The Door: two-way line",
+                     "**Door:** one-way, two-way",
+                     "    Door: two-way"):
+            with self.subTest(line=line):
+                with self.assertRaises(pr_conventions.ConventionError):
+                    self.check(f"text\n\n{line}\n")
+
+    def test_a_door_line_hidden_in_a_comment_or_code_block_does_not_count(self):
+        for body in ("<!-- **Door:** two-way -->\n",
+                     "<!-- start\n**Door:** two-way\n-->\n",
+                     "<!-- never closed\n\n**Door:** two-way\n",
+                     "```\n**Door:** two-way\n```\n",
+                     "~~~markdown\nDoor: one-way\n~~~\n",
+                     "````\n```\nDoor: one-way\n````\n",
+                     "x\u2028Door: two-way\n"):
+            with self.subTest(body=body):
+                with self.assertRaises(pr_conventions.ConventionError):
+                    self.check(body)
+
+    def test_fence_closing_rules(self):
+        hidden = ("```\n``` x\nDoor: two-way\n```\n",   # text after a marker does not close
+                  "~~~\n```\nDoor: two-way\n~~~\n")     # another character does not close
+        for body in hidden:
+            with self.subTest(body=body):
+                with self.assertRaises(pr_conventions.ConventionError):
+                    self.check(body)
+        shown = ("```\ncode\n```\nDoor: two-way\n",
+                 "```\ncode\n  ```  \nDoor: two-way\n")  # spaces around the closing marker
+        for body in shown:
+            with self.subTest(body=body):
+                self.assertEqual("two-way", self.check(body))
+
+    def test_a_door_line_after_a_closed_comment_counts(self):
+        self.assertEqual("one-way", self.check("<!-- hint -->\n**Door:** one-way — why\n"))
+
+    def test_the_bootstrap_pull_request_is_exempt(self):
+        for branch in ("3-chore-bootstrap", "3-chore-bootstrap-project"):
+            self.assertIsNone(pr_conventions.check_merge_danger_door(
+                "Closes #3\n", branch, base_bootstrapped=False))
+
+    def test_a_bootstrap_named_branch_against_a_bootstrapped_base_is_not_exempt(self):
+        with self.assertRaises(pr_conventions.ConventionError):
+            pr_conventions.check_merge_danger_door(
+                "Closes #3\n", "3-chore-bootstrap", base_bootstrapped=True)
+
+    def test_spec_branches_are_checked(self):
+        with self.assertRaises(pr_conventions.ConventionError):
+            self.check("Spec and plan.\n", "008-example-feature")
+
+    def test_the_bootstrap_pattern_matches_bootstrap_steps(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import bootstrap_steps  # noqa: PLC0415  (a long import chain, so only the test loads it)
+
+        self.assertEqual(bootstrap_steps.BRANCH_PATTERN.pattern,
+                         pr_conventions.BOOTSTRAP_BRANCH_PATTERN.pattern)
+
+    def test_the_error_never_echoes_the_body(self):
+        body = "::set-output name=x::y\n**Door:** sideways\n"
+        with self.assertRaises(pr_conventions.ConventionError) as caught:
+            self.check(body)
+        self.assertNotIn("::", str(caught.exception))
+        self.assertNotIn("sideways", str(caught.exception))
+
+    def test_cli_exit_codes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            body = Path(directory) / "body.md"
+            for text, code in ((FILLED_BODY, 0), ("No door.\n", 1)):
+                body.write_text(text, encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), "check-merge-danger", "12-chore-add-template",
+                     "--body-file", str(body)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(code, result.returncode, result.stderr)
+
+
+RULE_MAP = """# Rule map
+
+| Rule | Where | Kind | Enforcer | Notes |
+| --- | --- | --- | --- | --- |
+| **A rule.** | docs/mapped.md | check | scripts/x.py | |
+| **Another rule.** | AGENTS.md | judgment | | why |
+"""
+
+
+class RuleChangeLineTest(unittest.TestCase):
+    def check(self, body, paths=("AGENTS.md",), branch="12-chore-add-template",
+              where=(), generated=()):
+        return pr_conventions.check_rule_change(body, branch, list(paths), where, generated)
+
+    def test_is_not_applicable_when_no_rule_file_changed(self):
+        for paths in (["README.md"], ["scripts/x.py"], [], ["docs/other.md"]):
+            with self.subTest(paths=paths):
+                self.assertEqual("not applicable", self.check("No line.\n", paths))
+
+    def test_applies_to_each_kind_of_rule_file(self):
+        for path in ("AGENTS.md", "agent-definitions/tdd-implementer.md",
+                     ".agents/skills/my-skill/SKILL.md", ".agents/skills/vendored/refs/a.md",
+                     "docs/rule-map.md"):
+            with self.subTest(path=path):
+                with self.assertRaises(pr_conventions.ConventionError):
+                    self.check("No line.\n", [path])
+
+    def test_a_generated_skill_does_not_apply_but_a_vendored_one_does(self):
+        generated = {".agents/skills/speckit-plan/SKILL.md"}
+        self.assertEqual("not applicable", self.check(
+            "No line.\n", [".agents/skills/speckit-plan/SKILL.md"], generated=generated))
+        with self.assertRaises(pr_conventions.ConventionError):
+            self.check("No line.\n", [".agents/skills/code-review-and-quality/SKILL.md"],
+                       generated=generated)
+
+    def test_a_file_in_the_rule_map_where_column_applies(self):
+        where = pr_conventions.rule_map_where_paths(RULE_MAP)
+        self.assertEqual({"docs/mapped.md", "AGENTS.md"}, set(where))
+        with self.assertRaises(pr_conventions.ConventionError):
+            self.check("No line.\n", ["docs/mapped.md"], where=where)
+
+    def test_where_cells_may_be_in_backticks_or_a_link(self):
+        table = ("| Rule | Where | Kind | Enforcer | Notes |\n| --- | --- | --- | --- | --- |\n"
+                 "| **A.** | `docs/a.md` | check | x | |\n"
+                 "| **B.** | [docs/b.md](../docs/b.md) | check | x | |\n"
+                 "| **C.** | [the skill](.agents/skills/s/SKILL.md) | check | x | |\n")
+        self.assertEqual(["docs/a.md", "docs/b.md", ".agents/skills/s/SKILL.md"],
+                         pr_conventions.rule_map_where_paths(table))
+
+    def test_every_row_of_the_real_rule_map_has_a_where_that_parses_to_a_file(self):
+        root = SCRIPT.parent.parent
+        rule_map = root / "docs" / "rule-map.md"
+        if not rule_map.is_file():
+            self.skipTest("no docs/rule-map.md")
+        text = rule_map.read_text(encoding="utf-8")
+        rows = [line for line in text.splitlines()
+                if line.startswith("| ") and not line.startswith(("| Rule ", "| ---"))]
+        where = pr_conventions.rule_map_where_paths(text)
+        self.assertEqual(len(rows), len(where))
+        for path in where:
+            with self.subTest(path=path):
+                self.assertTrue((root / path).is_file())
+
+    def test_an_empty_or_missing_rule_map_has_no_where_files(self):
+        self.assertEqual([], list(pr_conventions.rule_map_where_paths("")))
+
+    def test_accepts_the_three_forms(self):
+        for line in ("**Rule change:** none",
+                     "**Rule change:** none - wording only",
+                     "Rule change: check - scripts/pr_conventions.py",
+                     "**Rule change:** check: scripts/pr_conventions.py",
+                     "**Rule change:** prose: a human call",
+                     "- **Rule change**: prose - no check can judge tone",
+                     "**Rule change:** prose \u2014 a human call"):
+            with self.subTest(line=line):
+                self.assertIn(self.check(f"text\n\n{line}\n"), ("none", "check", "prose"))
+
+    def test_rejects_a_missing_line_the_template_line_and_placeholders(self):
+        for line in ("",
+                     "**Rule change:** none | check - <enforcer> | prose - <why no check can enforce it>",
+                     "**Rule change:** check - <enforcer>",
+                     "**Rule change:** prose - <why>",
+                     "**Rule change:** check -",
+                     "**Rule change:** check",
+                     "**Rule change:** prose -   ",
+                     "**Rule change:** maybe",
+                     "**Rule change:**",
+                     "    Rule change: none"):
+            with self.subTest(line=line):
+                with self.assertRaises(pr_conventions.ConventionError):
+                    self.check(f"text\n\n{line}\n")
+
+    def test_a_line_hidden_in_a_comment_or_code_block_does_not_count(self):
+        for body in ("<!-- **Rule change:** none -->\n", "```\nRule change: none\n```\n"):
+            with self.subTest(body=body):
+                with self.assertRaises(pr_conventions.ConventionError):
+                    self.check(body)
+
+    def test_the_bootstrap_pull_request_is_exempt(self):
+        self.assertIsNone(pr_conventions.check_rule_change(
+            "Closes #3\n", "3-chore-bootstrap", ["AGENTS.md"], base_bootstrapped=False))
+
+    def test_a_bootstrap_named_branch_against_a_bootstrapped_base_is_not_exempt(self):
+        with self.assertRaises(pr_conventions.ConventionError):
+            pr_conventions.check_rule_change(
+                "Closes #3\n", "3-chore-bootstrap", ["AGENTS.md"], base_bootstrapped=True)
+
+    def test_more_files_carry_rules(self):
+        for path in ("CLAUDE.md", ".specify/memory/constitution.md", ".specify/extensions.yml",
+                     ".github/pull_request_template.md"):
+            with self.subTest(path=path):
+                with self.assertRaises(pr_conventions.ConventionError):
+                    self.check("No line.\n", [path])
+
+    def test_a_changed_manifest_makes_generated_files_rule_files(self):
+        generated = {".agents/skills/speckit-plan/SKILL.md"}
+        manifest = ".specify/integrations/speckit.manifest.json"
+        with self.assertRaises(pr_conventions.ConventionError):
+            self.check("No line.\n", [".agents/skills/speckit-plan/SKILL.md", manifest],
+                       generated=generated)
+
+    def test_messages_never_echo_the_body_or_file_names(self):
+        body = "::set-output name=x::y\n**Rule change:** sideways\n"
+        with self.assertRaises(pr_conventions.ConventionError) as caught:
+            self.check(body, ["AGENTS.md", "docs/secret-name.md"])
+        self.assertNotIn("::", str(caught.exception))
+        self.assertNotIn("sideways", str(caught.exception))
+        self.assertNotIn("secret-name", str(caught.exception))
+        self.assertNotIn("AGENTS.md", str(caught.exception))
+
+    def test_the_cli_exempts_a_bootstrap_branch_only_while_the_base_has_no_constitution(self):
+        constitution = SCRIPT.parent.parent / ".specify" / "memory" / "constitution.md"
+        bootstrapped = constitution.is_file()
+        with tempfile.TemporaryDirectory() as directory:
+            body = Path(directory) / "body.md"
+            paths = Path(directory) / "paths"
+            body.write_text("No line.\n", encoding="utf-8")
+            paths.write_text("AGENTS.md\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "check-rule-change", "3-chore-bootstrap",
+                 "--body-file", str(body), "--changed-paths-file", str(paths)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(1 if bootstrapped else 0, result.returncode, result.stderr)
+
+    def test_cli_exit_codes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            body = Path(directory) / "body.md"
+            paths = Path(directory) / "paths"
+            cases = ((["AGENTS.md"], "**Rule change:** none\n", 0),
+                     (["AGENTS.md"], "No line.\n", 1),
+                     (["README.md"], "No line.\n", 0))
+            for changed, text, code in cases:
+                body.write_text(text, encoding="utf-8")
+                paths.write_text("\n".join(changed) + "\n", encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), "check-rule-change", "12-chore-add-template",
+                     "--body-file", str(body), "--changed-paths-file", str(paths)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(code, result.returncode, result.stderr)
+
+    def test_the_workflow_step_runs_always_and_fails_closed(self):
+        text = (SCRIPT.parent.parent / ".github/workflows/pr-conventions.yml").read_text(
+            encoding="utf-8"
+        )
+        step = text.split("\n      - ")[-1]
+
+        self.assertEqual(1, text.count("pr_conventions.py check-rule-change"))
+        self.assertIn("if: ${{ !cancelled() }}", step.split("run:")[0])
+        self.assertIn("env -u GH_TOKEN python3", step)
+        self.assertIn("$RUNNER_TEMP", step)
+        self.assertIn("--changed-paths-file", step)
+        self.assertIn("--body-file", step)
+        self.assertIn("previous_filename", step)
+        self.assertNotIn("wc -l", step)
+        self.assertIn("--slurp", step)
+        self.assertIn("map(length) | add", step)
+        self.assertRegex(step, r'-ge 3000|>= 3000')
+        # the count compares the API's file count with filenames only, and fails closed
+        self.assertRegex(step, r'-lt "\$CHANGED_FILES"[^\n]*\n(?:[^\n]*\n)*?\s*exit 1')
+        self.assertIn("-ge 3000", step)
+        self.assertNotIn("${{", step.split("run:")[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

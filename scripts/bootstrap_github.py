@@ -1,15 +1,19 @@
 """The `bootstrap.py github` subcommand: preview, apply or check the GitHub settings.
 
-It manages labels, the Projects v2 board (Status options, `Roadmap order`, repository link) and
-the default-branch ruleset, and only reports on secrets and variables. Every `gh` call goes
-through the injected `run`, so tests never reach GitHub.
+It manages labels, the Projects v2 board (Status options, `Roadmap order`, repository link), the
+default-branch ruleset and the board's `Epics` and `Phases` views (created when missing, never
+changed; GitHub's untouched default view is deleted once only toolkit views are left), and only
+reports on secrets and variables. Every `gh` call goes through the injected `run`, so tests never
+reach GitHub.
 """
 
 import copy
 import json
 import os
+import re
 import shlex
 import tempfile
+import urllib.parse
 from typing import NamedTuple
 
 import display_text
@@ -46,7 +50,9 @@ STATUS_OPTIONS = (
     ("Backlog", "GRAY"), ("Planned", "BLUE"), ("In progress", "YELLOW"),
     ("In review", "PURPLE"), ("Done", "GREEN"),
 )
-AREAS = ("Labels", "Board", "Ruleset", "Actions")
+# The order the areas are applied in: the views come last, so a refused view call never stops the
+# other settings.
+AREAS = ("Labels", "Board", "Ruleset", "Actions", "Views")
 ORDER_FIELD = "Roadmap order"
 RULESET_NAME = "Default branch protection"
 GITHUB_ACTIONS_APP_ID = 15368
@@ -55,6 +61,7 @@ REQUIRED_CHECKS = (
     "Validate branch and link issue",
     "Repository tools",
     "Roadmap prerequisites",
+    "YAML and JSON format",
 )
 APP_SECRETS = ("PROJECT_STATUS_APP_ID", "PROJECT_BOARD_APP_PRIVATE_KEY")
 TOKEN_SECRET = "PROJECT_BOARD_TOKEN"
@@ -81,10 +88,18 @@ query($login: String!, $number: Int!) {
         repositories(first: 100) { nodes { nameWithOwner } }
         fields(first: 50) {
           nodes {
-            ... on ProjectV2Field { id name dataType }
+            ... on ProjectV2Field { id databaseId name dataType }
             ... on ProjectV2SingleSelectField {
-              id name dataType options { id name color description }
+              id databaseId name dataType options { id name color description }
             }
+          }
+        }
+        views(first: 50) {
+          nodes {
+            id name layout filter
+            sortByFields(first: 1) { totalCount }
+            groupByFields(first: 1) { totalCount }
+            verticalGroupByFields(first: 1) { totalCount }
           }
         }
       }
@@ -101,7 +116,14 @@ query($login: String!, $number: Int!) {
   }
 }
 """
-BOARD_WORKFLOWS = ("Pull request linked to issue", "Auto-add sub-issues to project")
+AUTO_ADD_WORKFLOW = "Auto-add to project"
+BOARD_WORKFLOWS = ("Pull request linked to issue", "Auto-add sub-issues to project",
+                   AUTO_ADD_WORKFLOW)
+# A successful read whose list lacks "Auto-add to project": distinct from None (a read error).
+# A truthy string: compare it by identity (`is WORKFLOW_NOT_LISTED`), never by truthiness, and
+# never let it reach JSON output.
+WORKFLOW_NOT_LISTED = "not listed"
+AUTO_ADD_TODO = " To do: "  # in the auto-add line only when it is a to-do (off or not listed)
 REPOSITORY_ID_QUERY = """
 query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } }
 """
@@ -122,18 +144,53 @@ mutation($input: LinkProjectV2ToRepositoryInput!) {
   linkProjectV2ToRepository(input: $input) { repository { id } }
 }
 """
+DELETE_VIEW = """
+mutation($input: DeleteProjectV2ViewInput!) {
+  deleteProjectV2View(input: $input) { clientMutationId }
+}
+"""
+DEFAULT_VIEW_NAME = "View 1"  # the view a new board starts with
+DRAG_NOTE = "drag the Epics view to the first tab of the board so the board opens on it."
+
+
+class ViewSpec(NamedTuple):
+    """A toolkit view: the settings are field names, resolved to ids when the view is created."""
+    name: str
+    layout: str  # the REST value: board or table
+    filter: str
+    summary: str  # the plan line, after "create view <name> "
+    visible: tuple
+    group: str | None = None  # `group_by` (table) or `vertical_group_by` (board) field
+    sort: str | None = None  # sorted ascending
+
+
+VIEWS = (
+    ViewSpec("Epics", "board", "label:Epic", "(board, Epics by roadmap order)",
+             ("Title", "Assignees", "Sub-issues progress"), group="Status", sort=ORDER_FIELD),
+    ViewSpec("Phases", "table", "label:Story", "(table, Phase issues grouped by parent Epic)",
+             ("Title", "Assignees", "Status", "Linked pull requests"), group="Parent issue"),
+)
+
+
+class Notes(list):
+    """What an action returns when it has notes for after the apply (`apply_plan` collects them)."""
 
 
 class Plan:
     """Planned changes: one printed line each (grouped by area), the calls that make them, and
     notes (information that is not a change and never counts as drift). Warnings are weakening
-    changes that were refused without --allow-weaken: never applied, but drift under --check."""
+    changes that were refused without --allow-weaken: never applied, but drift under --check.
+
+    `after_notes` are notes printed only after an apply. An action adds one by returning `Notes`,
+    which `apply_plan` collects."""
 
     def __init__(self):
         self.lines = []
         self.actions = []  # (area, callable)
         self.notes = []
+        self.after_notes = []
         self.warnings = []
+        self.owner_type = None  # `User` or `Organization`, read with the board; None when not read
 
     def add(self, area, text, action=None):
         self.lines.append((area, text))
@@ -145,6 +202,8 @@ class Plan:
         self.actions += other.actions
         self.notes += other.notes
         self.warnings += other.warnings
+        self.owner_type = self.owner_type or other.owner_type
+        self.after_notes += other.after_notes
 
 
 def gh_json(run, argv, body=None, cwd=None):
@@ -231,13 +290,15 @@ def option_input(option):
 
 
 def load_board(owner, number, name, run):
+    """(project, owner type): the board with its fields and views, and `User` or `Organization`."""
     try:
         data = graphql(run, BOARD_QUERY, {"login": owner, "number": number})
     except CommandError as error:
         if "Could not resolve" not in str(error):
             raise ValueError(f"cannot read the board: {error}{scope_hint(error)}") from error
         data = {}
-    project = ((data.get("data") or {}).get("repositoryOwner") or {}).get("projectV2")
+    repository_owner = (data.get("data") or {}).get("repositoryOwner") or {}
+    project = repository_owner.get("projectV2")
     if not project:
         # The message is escaped where it is printed, and a printed command is never escaped (an
         # escaped one would not run as shown): a name with an unsafe character or a backslash
@@ -250,19 +311,32 @@ def load_board(owner, number, name, run):
             f"no GitHub Project #{number} found for {owner}; create one with {command} and "
             "set github_project.number in project-context.toml to its number"
         )
-    return project
+    return project, repository_owner.get("__typename")
 
 
 def load_board_workflows(run, owner, number):
-    """{name: True|False|None} for the board workflows the toolkit needs; None means unknown."""
+    """{name: True|False|None|WORKFLOW_NOT_LISTED} for the board workflows the toolkit needs.
+
+    None means unknown. "Auto-add to project" alone can be WORKFLOW_NOT_LISTED: the read worked,
+    the board lacks it.
+    """
     result = dict.fromkeys(BOARD_WORKFLOWS)
     try:
         data = graphql(run, BOARD_WORKFLOWS_QUERY, {"login": owner, "number": number})
         project = ((data.get("data") or {}).get("repositoryOwner") or {}).get("projectV2")
-        nodes = (((project or {}).get("workflows") or {}).get("nodes")) or []
+        workflows = (project or {}).get("workflows")
+        if workflows is None:
+            raise ValueError("the board's workflows were not returned")
+        nodes = workflows.get("nodes")
+        if not isinstance(nodes, list):
+            raise ValueError("the board's workflow list was not returned")
+        listed = set()
         for node in nodes:
+            listed.add(node.get("name"))
             if node.get("name") in result and isinstance(node.get("enabled"), bool):
                 result[node["name"]] = node["enabled"]
+        if AUTO_ADD_WORKFLOW not in listed:
+            result[AUTO_ADD_WORKFLOW] = WORKFLOW_NOT_LISTED
     except (CommandError, ValueError, AttributeError, TypeError):
         # D6: any error, including a malformed node, makes the whole result None on purpose.
         return dict.fromkeys(BOARD_WORKFLOWS)
@@ -315,8 +389,85 @@ def plan_status_options(status, plan, run):
             "singleSelectOptions": managed + [option_input(o) for o in unmanaged]}})))
 
 
+def is_default_view(view):
+    """GitHub's default view: `View 1`, table layout, no filter, sort or grouping."""
+    return (view.get("name") == DEFAULT_VIEW_NAME and view.get("layout") == "TABLE_LAYOUT"
+            and not view.get("filter")
+            and all(((view.get(key) or {}).get("totalCount") or 0) == 0 for key in (
+                "sortByFields", "groupByFields", "verticalGroupByFields")))
+
+
+def view_body(spec, field_ids, notes):
+    """The REST body for a view. A field the board does not return is left out, with a note."""
+    def found(field, how):
+        if field in field_ids:
+            return True
+        notes.append(f"the {spec.name} view was created without {how % field}; "
+                     "add it in the view's settings.")
+        return False
+
+    body = {"name": spec.name, "layout": spec.layout, "filter": spec.filter,
+            "visible_fields": [field_ids[f] for f in spec.visible
+                               if found(f, 'the "%s" column')]}
+    if spec.sort and found(spec.sort, '"%s" sorting'):
+        body["sort_by"] = [[field_ids[spec.sort], "asc"]]
+    if spec.group and found(spec.group, '"%s" grouping'):
+        body["group_by" if spec.layout == "table" else "vertical_group_by"] = [
+            field_ids[spec.group]]
+    return body
+
+
+def plan_views(project, owner_type, owner, number, name, run):
+    """The `Views` area: create the missing toolkit views, then delete GitHub's default view.
+
+    A view counts as present by its name alone (ignoring case) and is never changed. The default
+    view is deleted only when every other view is a toolkit view, so only the toolkit views remain.
+    """
+    plan = Plan()
+    nodes = (project.get("views") or {}).get("nodes")
+    if not isinstance(nodes, list):
+        raise ValueError("the board's views were not returned")
+    views = [view for view in nodes if view]
+    present = {view["name"].casefold() for view in views}
+    toolkit = {spec.name.casefold() for spec in VIEWS}
+    missing = [spec for spec in VIEWS if spec.name.casefold() not in present]
+    default = next((view for view in views if is_default_view(view)), None)
+    delete = default is not None and all(
+        view is default or view["name"].casefold() in toolkit for view in views)
+    # The API lists views in creation order, not tab order, so the tab of an existing Epics cannot
+    # be read and it never gets the note. A created Epics goes last, behind the views that stay.
+    remaining = [view for view in views if not (delete and view is default)]
+    drag = bool(remaining)
+    field_ids = {}
+
+    def read_field_ids():
+        # The Board area may have created Status or Roadmap order in this apply: read them again.
+        if not field_ids:
+            fields = load_board(owner, number, name, run)[0]["fields"]["nodes"]
+            field_ids.update({f["name"]: f["databaseId"] for f in fields
+                              if f and f.get("name") and f.get("databaseId") is not None})
+
+    def create(spec):
+        if owner_type not in ("User", "Organization"):
+            raise ValueError(
+                f"the board owner type is {owner_type or 'missing'}; expected User or Organization")
+        path = f"{'users' if owner_type == 'User' else 'orgs'}/{owner}/projectsV2/{number}/views"
+        read_field_ids()
+        notes = Notes([DRAG_NOTE] if drag and spec.name == "Epics" else [])
+        gh_json(run, ["gh", "api", "-X", "POST", path], body=view_body(spec, field_ids, notes))
+        return notes
+
+    for spec in missing:
+        plan.add("Views", f"create view {spec.name} {spec.summary}",
+                 lambda spec=spec: create(spec))
+    if delete:
+        plan.add("Views", f"delete GitHub's default view {DEFAULT_VIEW_NAME}",
+                 lambda: graphql(run, DELETE_VIEW, {"input": {"viewId": default["id"]}}))
+    return plan
+
+
 def plan_board(repo, owner, number, name, run):
-    project = load_board(owner, number, name, run)
+    project, owner_type = load_board(owner, number, name, run)
     plan = Plan()
     fields = {f["name"]: f for f in project["fields"]["nodes"] if f and f.get("name")}
     status = fields.get("Status")
@@ -348,6 +499,8 @@ def plan_board(repo, owner, number, name, run):
                 "projectId": project["id"], "repositoryId": data["data"]["repository"]["id"]}})
 
         plan.add("Board", f"link to {repo}", link)
+    plan.extend(plan_views(project, owner_type, owner, number, name, run))
+    plan.owner_type = owner_type
     return plan, project["url"]
 
 
@@ -360,7 +513,7 @@ def new_ruleset(approvals):
             {"type": "non_fast_forward"},
             new_pull_request_rule(approvals),
             {"type": "required_status_checks", "parameters": {
-                "strict_required_status_checks_policy": False,
+                "strict_required_status_checks_policy": True,
                 "do_not_enforce_on_create": False,
                 "required_status_checks": [
                     {"context": name, "integration_id": GITHUB_ACTIONS_APP_ID}
@@ -440,6 +593,10 @@ def merge_ruleset(current, approvals, plan, allow_weaken=False):
                 plan.add("Ruleset", change)
                 parameters[key] = want
         elif kind == "required_status_checks":
+            # Branches must be up to date with main. Never turned off, so not a weakening case.
+            if parameters.get("strict_required_status_checks_policy") is not True:
+                plan.add("Ruleset", "require up-to-date branches")
+                parameters["strict_required_status_checks_policy"] = True
             checks = parameters.setdefault("required_status_checks", [])
             have = {check["context"] for check in checks}
             for check in wanted_rule["parameters"]["required_status_checks"]:
@@ -584,8 +741,59 @@ def organization_names(repo, kind, run):
         return None
 
 
-def report_credentials(repo, run):
-    """Information and warnings only; nothing here is a change and values are never read."""
+OWNER_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+
+
+def read_owner_type(owner, run):
+    """`Organization` or `User` for a login (data-model.md "Owner kind"); None when unknown,
+    and for anything that is not a GitHub login, without calling gh."""
+    if not OWNER_LOGIN.fullmatch(owner or ""):
+        return None
+    try:
+        kind = run(["gh", "api", f"users/{owner}", "--jq", ".type"]).strip()
+    except CommandError:
+        return None
+    return kind if kind in ("Organization", "User") else None
+
+
+def app_name(project_name):
+    """The suggested GitHub App name: `<project name> board` (research D2)."""
+    allowed = "".join(c for c in project_name
+                      if (c.isascii() and c.isalnum()) or c in " -_")
+    return f"{allowed.strip()[:28].strip()} board".strip()
+
+
+def app_registration_url(org, project_name, repo):
+    """GitHub's pre-filled "register a GitHub App" link for an organization (research D1).
+
+    The link carries no secret; the user edits every value on the form before creating the App."""
+    quote = urllib.parse.quote
+    return (f"https://github.com/organizations/{quote(org, safe='')}/settings/apps/new"
+            f"?name={quote(app_name(project_name), safe='')}"
+            f"&url={quote(f'https://github.com/{repo}', safe=':/')}"
+            "&public=false&webhook_active=false&issues=read&organization_projects=write")
+
+
+def credential_advice(kind, app, names, owner_type, repo, project_name):
+    """The one extra `github` line for a credential state and owner kind, or None (research D4)."""
+    if owner_type == "Organization" and kind in ("none", "token") and not app:
+        link = app_registration_url(repo.split("/", 1)[0], project_name, repo)
+        return (f"Recommended: a GitHub App for this organization board: {link} "
+                f"(see {CREDENTIALS_GUIDE})")
+    if owner_type == "Organization" and kind == "app" and TOKEN_SECRET in names:
+        return (f"Note: {TOKEN_SECRET} is unused (the GitHub App is used); "
+                "revoke the token, then delete the secret")
+    if owner_type == "User" and kind == "app":
+        return (f"Warning: a GitHub App cannot reach a board owned by a personal account, and its "
+                f"secrets take precedence over {TOKEN_SECRET}, so board sync fails; "
+                f"delete the App secrets (see {CREDENTIALS_GUIDE})")
+    return None
+
+
+def report_credentials(repo, run, owner_type=None, project_name=""):
+    """Information and warnings only; nothing here is a change and values are never read.
+
+    `owner_type` (`Organization`, `User` or None when unknown) adds the one owner-aware line."""
     lines = []
     found = read_credential_secrets(repo, run)
     organization_unchecked = found.error is None and not found.organization_checked
@@ -615,6 +823,9 @@ def report_credentials(repo, run):
         else:
             lines.append("Board credential: not configured; board sync is skipped until it is "
                          f"(see {CREDENTIALS_GUIDE})")
+        advice = credential_advice(kind, app, found.names, owner_type, repo, project_name)
+        if advice:
+            lines.append(advice)
         if app and len(app) < len(APP_SECRETS):
             lines.append(f"Warning: only {app[0]} is set; the GitHub App needs both "
                          f"{' and '.join(APP_SECRETS)} (see {CREDENTIALS_GUIDE})")
@@ -666,35 +877,64 @@ def read_credential_secrets(repo, run):
 def apply_plan(plan):
     """Apply area by area; on failure say which areas were applied and which one failed."""
     applied = []
+    collected = []  # notes the actions returned; a failure still passes them on
     for area in AREAS:
         actions = [action for action_area, action in plan.actions if action_area == area]
         try:
             for action in actions:
-                action()
+                result = action()
+                if isinstance(result, Notes):  # an action reports notes by returning Notes
+                    plan.after_notes += result
+                    collected += result
         except (CommandError, ValueError) as error:
             done = ", ".join(applied) or "nothing"
-            hint = scope_hint(error) if area == "Board" else ""
+            hint = scope_hint(error) if area in ("Board", "Views") else ""
+            notes = "." + "".join(f" Note: {note}" for note in collected) if collected else ""
             raise ValueError(
                 f"Applied completely: {done}; failed: {area}: {error}{hint}"
                 " (a failed area may be partly applied; fix the cause and run the command again:"
-                " it only changes what still differs)"
+                f" it only changes what still differs){notes}"
             ) from error
         if actions:
             applied.append(area)
 
 
-def plan_settings(repo, context, run, allow_weaken=False):
-    """Plan labels, board, ruleset and fork approval; return (plan, board url). Reads only."""
+def plan_settings(repo, context, run, allow_weaken=False, with_board=True):
+    """Plan labels, board, views, ruleset and fork approval; return (plan, board url). Reads only.
+
+    `with_board=False` (`--check --no-board`) makes no board call; the board url is then None."""
     project_context.validate_repository_owner(context, repo.split("/", 1)[0])
     board = context["github_project"]
     plan = plan_labels(repo, run)
-    board_plan, board_url = plan_board(
-        repo, board["owner"], board["number"], context["project"]["name"], run)
-    plan.extend(board_plan)
+    board_url = None
+    if with_board:
+        board_plan, board_url = plan_board(
+            repo, board["owner"], board["number"], context["project"]["name"], run)
+        plan.extend(board_plan)
     plan.extend(plan_ruleset(repo, project_context.required_approvals(context), run,
                              allow_weaken))
     plan.extend(plan_fork_approval(repo, run))
     return plan, board_url
+
+
+def auto_add_line(workflows, board_url):
+    """The one line about "Auto-add to project" (contracts/github-output.md); never drift."""
+    prefix = f'Board workflow "{AUTO_ADD_WORKFLOW}":'
+    state = workflows[AUTO_ADD_WORKFLOW]
+    if state is True:
+        return f"{prefix} on (its repository and filter are not checked)"
+    if state is None:
+        return f"{prefix} could not be read"
+    if state is WORKFLOW_NOT_LISTED:
+        return (f"{prefix} not found in the board's list.{AUTO_ADD_TODO}in {board_url} open "
+                f'Workflows, check it, and edit or enable the existing "{AUTO_ADD_WORKFLOW}" '
+                'workflow (do not create another) with this repository and the filter '
+                '"is:issue is:open" (not "label:bug", not pull requests); existing issues are '
+                "added only when they are next updated.")
+    return (f'{prefix} off.{AUTO_ADD_TODO}in {board_url} open Workflows, edit the existing '
+            f'"{AUTO_ADD_WORKFLOW}" workflow (do not create another), choose this repository and '
+            'set the filter "is:issue is:open" (not "label:bug", not pull requests); existing '
+            "issues are added only when they are next updated.")
 
 
 def run_github(args, root, run, remote_default, out=print, hint=True, plan_out=None):
@@ -706,7 +946,10 @@ def run_github(args, root, run, remote_default, out=print, hint=True, plan_out=N
 
     Every line goes through `out` escaped (`display_text.printable`): the lines hold board option
     names, the board URL, ruleset values and `gh` error text, which GitHub controls. `out`
-    receives them escaped once, so a caller must not escape them again."""
+    receives them escaped once, so a caller must not escape them again.
+
+    It also reads the board's workflows once (one GraphQL call) for the "Auto-add to project"
+    line, which reports and never changes the exit code."""
     write = out
 
     def emit(text=""):
@@ -717,11 +960,13 @@ def run_github(args, root, run, remote_default, out=print, hint=True, plan_out=N
         raise ValueError(project_context.missing_context_message(path))
     context = project_context.load_context(path)
     repo = repository_name(run, root, remote_default)
-    plan, board_url = plan_settings(repo, context, run, getattr(args, "allow_weaken", False))
+    no_board = getattr(args, "no_board", False) and args.check
+    plan, board_url = plan_settings(repo, context, run, getattr(args, "allow_weaken", False),
+                                    with_board=not no_board)
     if plan_out is not None:
         plan_out(plan)
 
-    emit(f"Repository: {repo} · Board: {board_url}")
+    emit(f"Repository: {repo} · Board: {'not checked (--no-board)' if no_board else board_url}")
     for area in AREAS:
         for line_area, text in plan.lines:
             if line_area == area:
@@ -729,9 +974,12 @@ def run_github(args, root, run, remote_default, out=print, hint=True, plan_out=N
     for warning in plan.warnings:
         emit(warning)
     if not plan.lines and not plan.warnings:
-        emit("Nothing to change: labels, board, ruleset and fork PR approval match.")
+        emit("Nothing to change: labels, ruleset and fork PR approval match." if no_board
+             else "Nothing to change: labels, board, views, ruleset and fork PR approval match.")
     for note in plan.notes:
         emit(f"Note: {note}")
+    if no_board:
+        return 1 if plan.lines or plan.warnings else 0
     manual = (f"Manual step (the API cannot read or set it): in {board_url} open Workflows and "
               'check that "Pull request linked to issue" is enabled with Status = In review; '
               "set it if not.")
@@ -741,7 +989,10 @@ def run_github(args, root, run, remote_default, out=print, hint=True, plan_out=N
     emit("")
     if args.check or (not plan.lines and not args.apply):
         emit(manual)
-    for line in report_credentials(repo, run):
+    board = context["github_project"]
+    emit(auto_add_line(load_board_workflows(run, board["owner"], board["number"]), board_url))
+    owner_type = plan.owner_type or read_owner_type(repo.split("/", 1)[0], run)
+    for line in report_credentials(repo, run, owner_type, context["project"]["name"]):
         emit(line)
 
     if args.check:
@@ -755,6 +1006,8 @@ def run_github(args, root, run, remote_default, out=print, hint=True, plan_out=N
     if plan.lines:
         emit("")
         emit(f"Applied {len(plan.lines)} change(s).")
+    for note in plan.after_notes:
+        emit(f"Note: {note}")
     emit("")
     emit(manual)
     return 0

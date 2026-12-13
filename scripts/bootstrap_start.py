@@ -36,11 +36,13 @@ from typing import Callable
 from urllib.parse import quote
 
 import agent_setup
+import bootstrap_check
 import bootstrap_github
 import bootstrap_steps
 import display_text
 import project_board
 import project_context
+import roadmap_issues
 
 EXIT_OK, EXIT_STOPPED, EXIT_ERROR, EXIT_CONFIRM, EXIT_CHANGED, EXIT_INTERRUPTED = (
     0, 1, 2, 3, 4, 130)
@@ -389,7 +391,6 @@ COMPLETE_MANUAL = "BOOTSTRAP IS COMPLETE; MANUAL SETTINGS REMAIN (SEE ABOVE)"
 START_COMMAND = "python3 scripts/bootstrap.py start --no-input"
 INIT_PLACEHOLDERS = {
     "--name": "--name '<name>'",
-    "--description": "--description '<description>'",
     "--owner": "--owner <owner>",
     "--project-number": "--project-number <number>",
     "--required-approvals": "--required-approvals <number>",
@@ -482,7 +483,7 @@ def _init_flags(env, invalid=()):
     format characters `init` accepts, for emoji sequences and some scripts). They are the user's
     own values, repeated unchanged and shell-quoted, so the command runs with the same value."""
     args, flags = env.args, []
-    for name in ("name", "description", "owner"):
+    for name in ("name", "owner"):
         value = getattr(args, name, None)
         if (value is not None and f"--{name}" not in invalid
                 and not any(display_text.is_output_unsafe(char)
@@ -1014,8 +1015,33 @@ ACTIONS[ISSUE_STEP] = BootstrapIssueAction()
 # --- the project_context action (research D13, D14) --------------------------------------------
 
 PROJECT_CONTEXT = "project_context"
-INIT_FIELDS = ("name", "description", "owner", "project_number", "create_board",
+INIT_FIELDS = ("name", "owner", "project_number", "create_board",
                "required_approvals")
+
+
+OWNER_TYPE = "owner_type"  # `Env.session` key: (owner, kind) of the last owner-kind read
+
+
+def _owner_type(env, owner):
+    """`Organization`, `User` or None (unknown) for `owner`, read once per owner and run, so
+    the project_context preview and the first sync's dry run share one read (data-model.md)."""
+    if (env.session.get(OWNER_TYPE, (None,))[0] or "").lower() != owner.lower():
+        env.session[OWNER_TYPE] = (owner, bootstrap_github.read_owner_type(owner, env.run))
+    return env.session[OWNER_TYPE][1]
+
+
+def _owner_note(owner):
+    """The note shown when a new board will belong to a personal account (research D3)."""
+    return [
+        f"Note: {_printable(owner)} is a personal account, so the new board will belong to it "
+        "too. The safer board",
+        "credential, a GitHub App, works only with a board owned by an organization (a free one "
+        "is enough).",
+        "To use it, answer no, move the repository to an organization and run start again (see",
+        "docs/bootstrap.md#choose-the-owner). To stay on your personal account, confirm; you "
+        "will use a",
+        "classic token for the board later.",
+    ]
 
 
 class ProjectContextAction(StepAction):
@@ -1046,8 +1072,6 @@ class ProjectContextAction(StepAction):
     def missing_flags(self, env, step):
         values = self._resolved(env)
         missing = []
-        if values["description"] is None:
-            missing.append("--description")
         if values["owner"] is None:
             missing.append("--owner")
         if values["project_number"] is None and not values["create_board"]:
@@ -1066,7 +1090,7 @@ class ProjectContextAction(StepAction):
             return placeholder if values[key] is None else values[key]
 
         context = {
-            "project": {"name": values["name"], "description": given("description", "x")},
+            "project": {"name": values["name"]},
             "github_project": {"owner": given("owner", "x"),
                                "number": given("project_number", 1)},
             "review": {"required_approvals": given("required_approvals", 0)},
@@ -1093,7 +1117,7 @@ class ProjectContextAction(StepAction):
         base = dict.fromkeys(INIT_FIELDS)
         base.update(name="x", create_board=False)
         invalid = {}
-        for key in ("name", "description", "owner", "project_number", "required_approvals"):
+        for key in ("name", "owner", "project_number", "required_approvals"):
             error = (None if given[key] is None
                      else self._failure(env, {**base, key: given[key]}))
             if error is not None:
@@ -1134,9 +1158,6 @@ class ProjectContextAction(StepAction):
 
     def prepare(self, env, step):
         values = self._resolved(env)
-        if values["description"] is None:
-            values["description"] = self._ask_valid(
-                env, values, "description", "Project description: ", "--description")
         if values["owner"] is None:
             values["owner"] = self._ask_valid(
                 env, values, "owner", "GitHub owner: ", "--owner")
@@ -1163,14 +1184,20 @@ class ProjectContextAction(StepAction):
                  if values["create_board"] else f"#{values['project_number']}")
         lines = [f"Will write {bootstrap_steps.CONTEXT_FILE} with:",
                  f"  name = {shown(values['name'])}",
-                 f"  description = {shown(values['description'])}",
                  f"  owner = {shown(values['owner'])}",
                  f"  project board = {board}",
                  f"  required_approvals = {values['required_approvals']}"]
         warning = (step.get("details") or {}).get("ruleset_warning")
         if warning:
             lines.append(f"Ruleset warning: {_printable(warning)}")
-        return lines
+        shown = PreviewLines(lines)
+        if values["create_board"] and values["owner"] is not None and (
+                _owner_type(env, values["owner"]) == "User"):
+            # the note is advice, not what is written: the digest leaves it out, so an owner-kind
+            # read that differs at the confirmation never causes exit 4 (research D3)
+            shown += _owner_note(values["owner"])
+            shown.digest_lines = lines
+        return shown
 
     def perform(self, env, step, candidate=None):
         values = self._resolved(env)
@@ -1219,7 +1246,12 @@ def _same_context(local, remote):
 
 MANUAL_STEP = "Manual step"  # the prefix of the `github` line for the board workflow
 CREDENTIAL_LINE = "Board credential:"  # the `github` line `start` leaves out of the preview
-MANUAL_LINES = "manual_lines"  # `Env.session` key: those lines, kept for `after_done`
+# the owner-aware credential lines, likewise: the owner kind may differ at the confirmation
+OWNER_CREDENTIAL_LINES = ("Recommended:", "Note: PROJECT_BOARD_TOKEN is unused",
+                          "Warning: a GitHub App cannot reach")
+WORKFLOW_LINE = "Board workflow"  # likewise: its state may change between preview and confirm
+MANUAL_LINES = "manual_lines"  # `Env.session` key: view notes and manual lines, for after_done
+WORKFLOW_TODO = "board_workflow_todo"  # `Env.session` key: the workflow line, if a to-do
 CREDENTIAL_NOTE = "board_credential_note"  # `Env.session` key: the credential step, if not done
 
 
@@ -1260,6 +1292,11 @@ class GitHubSettingsAction(StepAction):
             plan_out=plans.append)
         return code, lines, plans[0]
 
+    @staticmethod
+    def _note_lines(plan):
+        """The printed lines of the notes the apply adds (the drag note and missing-field notes)."""
+        return {_printable(f"Note: {note}") for note in plan.after_notes}
+
     def preview(self, env, step, candidate=None):
         try:
             _, lines, plan = self._github(env, apply=False)
@@ -1268,9 +1305,13 @@ class GitHubSettingsAction(StepAction):
         # the number of planned changes, which `perform` announces: from the plan that produced
         # these lines, because a warning or note line can look like a change line
         env.session[GITHUB_SETTINGS] = len(plan.lines)
-        # the manual step follows the apply, never the preview (research D18), and the board
-        # credential is told once, after `Done: github_settings` (research D19)
-        shown = [line for line in lines if not line.startswith((MANUAL_STEP, CREDENTIAL_LINE))]
+        # the manual step follows the apply, never the preview (research D18), the board
+        # credential is told once, after `Done: github_settings` (research D19), and the auto-add
+        # line is left out so the preview and the confirm digest match even if its state changes
+        # (the view notes come only from an apply, and are told after `Done: github_settings`)
+        shown = [line for line in lines
+                 if not line.startswith((MANUAL_STEP, CREDENTIAL_LINE, WORKFLOW_LINE,
+                                         *OWNER_CREDENTIAL_LINES))]
         while shown and shown[-1] == "":
             shown.pop()
         return shown
@@ -1282,25 +1323,52 @@ class GitHubSettingsAction(StepAction):
         elif count:
             env.progress(f"Applying {count} GitHub {'setting' if count == 1 else 'settings'}…")
         try:
-            _, lines, _ = self._github(env, apply=True)
+            _, lines, plan = self._github(env, apply=True)
         except ValueError as error:  # the message names the failed area and, for a ruleset
             raise StepFailed(f"{GITHUB_SETTINGS} failed: {error}", EXIT_ERROR) from error
         applied = [line.rstrip(".") for line in lines if line.startswith("Applied ")]
-        env.session[MANUAL_LINES] = [line for line in lines if line.startswith(MANUAL_STEP)]
+        # the view notes come first, each once, then the manual line, as `github` prints them
+        notes = self._note_lines(plan)
+        note_lines = list(dict.fromkeys(line for line in lines if line in notes))
+        env.session[MANUAL_LINES] = note_lines + [
+            line for line in lines if line.startswith(MANUAL_STEP)]
+        # only an off or unlisted workflow is a to-do; "on" and "could not be read" are not
+        env.session[WORKFLOW_TODO] = [line for line in lines if line.startswith(WORKFLOW_LINE)
+                                      and bootstrap_github.AUTO_ADD_TODO in line]
         return "; ".join(applied) if applied else "Nothing to change"
 
     def after_done(self, env, step):
-        """The manual board line, then the credential note, each after a blank line: `start`
-        prints the optional credential here, once, and not as its own step (research D19)."""
+        """The view notes and the manual board line (the notes first), the auto-add to-do, then the
+        credential note, each after a blank line: `start` prints the optional credential here, once,
+        and not as its own step (research D19)."""
         lines = []
         for manual in env.session.pop(MANUAL_LINES, []):
             lines.extend(["", manual])
+        for todo in env.session.pop(WORKFLOW_TODO, []):
+            lines.extend(["", todo])
         credential = env.session.pop(CREDENTIAL_NOTE, None)
         if credential:
             lines.extend(["", _printable(credential["title"])])
             doc = (credential.get("action") or {}).get("doc")
             if doc:
                 lines.append(f"  See {_printable(doc)}")
+            lines.extend(self._app_setup_lines(credential))
+        return lines
+
+    @staticmethod
+    def _app_setup_lines(credential):
+        """The registration link and the two secret commands, for an organization without a
+        credential only (contracts/credential-output.md); the key command is never completed."""
+        link = (credential.get("details") or {}).get("app_registration_url")
+        found = credential.get("action") or {}
+        if not link or credential["state"] == "done":
+            return []
+        lines = [f"App registration link: {_printable(link)}"]
+        if found.get("command"):
+            lines.append(f"App ID secret: {found['command']}")
+        if found.get("key_command"):
+            lines.append(f"Key secret: {found['key_command']} "
+                         "(add the downloaded key file's path at the end)")
         return lines
 
 
@@ -1311,8 +1379,9 @@ ACTIONS[GITHUB_SETTINGS] = GitHubSettingsAction()
 
 PULL_REQUEST = "pull_request"
 # The files the bootstrap commits are `bootstrap_steps.BOOTSTRAP_FILES`, from the pilot:
-# `speckit-constitution` writes only the constitution and `roadmap-write` only ROADMAP.md, so
-# nothing else is added.
+# `project-brief` writes only project-brief.md, `speckit-constitution` only the constitution and
+# `roadmap-write` only ROADMAP.md, so nothing else is added. The brief is committed when it
+# exists and changed; a repository without one is not affected (research D3).
 COMMIT_MESSAGE = ISSUE_TITLE
 PUSH_COMMAND = ["git", "push", "-u", "origin", "HEAD"]
 NOTES_FILE = "bootstrap-review-notes.md"
@@ -1426,7 +1495,7 @@ def _status_entries(status):
     return entries
 
 
-CONSTITUTION_FILE = bootstrap_steps.BOOTSTRAP_FILES[1]
+CONSTITUTION_FILE = bootstrap_check.CONSTITUTION
 SYNC_IMPACT_REPORT = "Sync Impact Report"
 SYNC_IMPACT_REPORT_LINE = (f"Will remove the {SYNC_IMPACT_REPORT} comment at the top of "
                            f"{CONSTITUTION_FILE} before committing.")
@@ -1767,9 +1836,10 @@ BOARD_ITEM = re.compile(r"^add .+ to project \S+/\d+")
 
 def summarize_dry_run(lines):
     """(summary lines, kept lines) of the sync's escaped dry run (research D19): counts of the
-    issues to create by kind (the title's prefix up to its first `:`), sub-issue links, board
-    items and other changes, from the `[dry-run]` lines; and every other line in full, because
-    `[skip]` lines and the like explain a block."""
+    issues to create by kind (the title's prefix up to its first `:`, after dropping a leading
+    roadmap ID such as `001 · `), sub-issue links, board items and other changes, from the
+    `[dry-run]` lines; and every other line in full, because `[skip]` lines and the like explain
+    a block."""
     kinds, links, items, other, kept = {}, 0, 0, 0, []
     for line in lines:
         if not line.startswith(DRY_RUN_PREFIX):
@@ -1778,6 +1848,7 @@ def summarize_dry_run(lines):
         message = line[len(DRY_RUN_PREFIX):]
         if message.startswith("create "):
             title = message[len("create "):]
+            title = roadmap_issues.strip_phase_title_id(title)
             kind = title.split(":", 1)[0] if ":" in title else "other"
             kinds[kind] = kinds.get(kind, 0) + 1
         elif SUB_ISSUE_LINK.search(message):
@@ -1841,11 +1912,15 @@ class FirstSyncAction(StepAction):
     def _dry_run(self, env):
         """(exit code, stdout lines, stderr lines, argv, board note) of the sync's dry run,
         raw (the caller escapes the lines where it prints them); only the note is escaped already. The note says why the board is not covered when its credential is unreadable."""
-        credential = bootstrap_steps.detect_board_credential(env.repo(), env.run)
+        credential = bootstrap_steps.detect_board_credential(
+            env.repo(), env.run, owner_type=_owner_type(env, env.repo().split("/", 1)[0]))
         skip = credential.state != "done"
         argv = SYNC_COMMAND + (["--skip-project"] if skip else [])
+        details = getattr(credential, "details", None) or {}
+        app_on_personal = (details.get("owner_type") == "User"
+                           and set(bootstrap_github.APP_SECRETS) <= set(details.get("secrets", ())))
         note = (f"Board changes are not previewed: {_printable(credential.title)}"
-                if credential.state == "not_checked" else None)
+                if credential.state == "not_checked" or app_on_personal else None)
         try:
             if env.run_captured is None:
                 try:
@@ -2042,6 +2117,17 @@ class UsageError(ValueError):
     """A command line usage error: its message quotes the user's argv, so it is shown on one line."""
 
 
+class RemovedFlag(Exception):
+    """The removed --description was given: `run_cli` stops on it before anything else."""
+
+
+class _RemovedDescription(argparse.Action):
+    # Twin of `bootstrap._RemovedDescription`: this one raises RemovedFlag so `run_cli` can end a
+    # guided run properly; that one calls `parser.exit`.
+    def __call__(self, parser, namespace, values, option_string=None):
+        raise RemovedFlag(project_context.DESCRIPTION_REMOVED_MESSAGE)
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise UsageError(message)
@@ -2072,7 +2158,8 @@ def build_parser(prog="bootstrap.py start"):
                         help="save the coding agents you use (comma-separated: "
                              f"{', '.join(agent_setup.TOOLS)}) and generate their files")
     parser.add_argument("--name", help="project name (default: repository name)")
-    parser.add_argument("--description", help="one-line project description")
+    parser.add_argument("--description", nargs="?", action=_RemovedDescription,
+                        help=argparse.SUPPRESS)  # removed: it only stops
     parser.add_argument("--owner", help="GitHub owner (default: owner of the origin remote)")
     board = parser.add_mutually_exclusive_group()
     board.add_argument("--project-number", type=display_text.int_argument, help="number of the GitHub Project board")
@@ -2083,7 +2170,8 @@ def build_parser(prog="bootstrap.py start"):
 
 
 def parse_arguments(argv):
-    """The parsed options; a usage error raises ValueError instead of ending the process."""
+    """The parsed options; a usage error raises UsageError (a ValueError) instead of ending the
+    process, and the removed --description raises RemovedFlag."""
     return build_parser().parse_args(argv)
 
 
@@ -2091,6 +2179,9 @@ def run_cli(env, argv):
     """Parse `argv` and run `start`: 0, 1, 2, 3, 4 or 130 (interrupted)."""
     try:
         args = parse_arguments(argv)
+    except RemovedFlag as error:  # nothing was read or written; no `exit` line either
+        env.err(str(error))
+        return _guided_end(env, EXIT_ERROR) if "--guided" in argv else EXIT_ERROR
     except UsageError as error:  # `--report-exit` was not parsed: no `exit` line
         env.err(_printable(f"bootstrap start failed: {error}"))
         return _guided_end(env, EXIT_ERROR) if "--guided" in argv else EXIT_ERROR

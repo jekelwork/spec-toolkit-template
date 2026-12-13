@@ -117,6 +117,32 @@ class AddIssueToProjectTest(ProjectBoardTest):
 
         self.assertEqual("PVTI_4", item_id)
 
+    def test_a_phase_issue_the_board_auto_added_first_is_set_to_planned(self):
+        for hidden in (False, True):
+            with self.subTest(hidden=hidden):
+                fake = self.use(FakeGitHub())
+                fake.add_issue(4, "body", status="Backlog")
+                if hidden:
+                    fake.hidden_items.add(4)  # the lookup misses once, the add is refused
+
+                with patch.object(project_board, "_sleep", lambda seconds: None):
+                    project_board.ensure_planned(
+                        OWNER,
+                        REPO,
+                        project_board.Project("example-org", 123),
+                        {"number": 4, "state": "open"},
+                        True,
+                        lambda message: None,
+                    )
+
+                adds = [
+                    call for call in fake.mutations()
+                    if any("addProjectV2ItemById" in part for part in call)
+                ]
+                self.assertEqual(1 if hidden else 0, len(adds))
+                self.assertEqual(("PVTI_4", "Planned"), self.item(fake, 4))
+                self.assertEqual(1, len(fake.project_items))
+
     def test_other_add_errors_still_fail_with_their_message(self):
         fake = self.use(FakeGitHub())
         fake.add_issue(4, "body")

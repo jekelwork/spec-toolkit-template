@@ -11,7 +11,7 @@ pre-commit:
     prettier:
       # `stage_fixed` re-stages what Prettier changed. Lefthook hides the unstaged hunks of a partially
       # staged file while the hook runs, so only the staged content is formatted and re-staged.
-      glob: '*.{yml,yaml}'
+      glob: '*.{yml,yaml,json}'
       run: npx --no-install prettier --log-level warn --write {staged_files}
       stage_fixed: true
     secrets:

@@ -1,10 +1,23 @@
 # Decisions that stay with the user
 
-In both modes, never decide on the user's behalf: the project description, repository visibility,
-the approval count, the constitution's content and the roadmap's content. Ask the user for each, and
-take the approval count's meaning from
+In both modes, never decide on the user's behalf: the repository visibility, the approval count,
+the answers to the project questions, the constitution's content and the roadmap's content. Ask the
+user for each, and take the approval count's meaning from
 [`project-context.toml`](../../../../docs/bootstrap.md#project-contexttoml). Do not offer a value of
-your own for the description, visibility or approval count; explain the options from the docs.
+your own for the visibility or approval count; explain the options from the docs.
+
+After a skill call, do not ask the user to reply "done", for the project brief as for the
+constitution and the roadmap: the skill runs in this chat, so you see when it finishes and go on by
+yourself.
+
+## The project brief
+
+- Show the `project_brief` call unchanged, from the step's `steps[].skill_call`, as for the
+  constitution and the roadmap; never write or edit a call yourself. Do not write `project-brief.md`
+  yourself. If `skill_call` is `null`, `project-context.toml` is not valid yet: tell the user to fix
+  it first.
+- The interview is not a command, so the mode does not change it: in both modes the user answers
+  the `project-brief` skill's questions in this chat. Do not ask the questions yourself.
 
 ## The constitution and the roadmap
 
@@ -32,8 +45,6 @@ your own for the description, visibility or approval count; explain the options 
   project owner to accept or amend") is wrong, and a fix goes through the skill. Also say they can
   stop here and come back later: the progress is kept, and asking to continue the bootstrap in a new
   session picks up at this step.
-- After a skill call, do not ask the user to reply "done": the skill runs in this chat, so you see
-  when it finishes and go on by yourself.
 - Before the approval question, summarize in your own message what the draft decides: its scope, the
   approval count, the sections by name and anything the skill inferred.
 - End the constitution step with a yes/no question, never "do you want changes or shall we move on":
@@ -46,7 +57,7 @@ your own for the description, visibility or approval count; explain the options 
 
 ## The `project_context` step
 
-Collect `--description`, `--required-approvals` and either `--project-number` or `--create-board`
+Collect `--required-approvals` and either `--project-number` or `--create-board`
 from the user (and `--owner` or `--name` when asked), as described in
 [The `project_context` step and the init flags](../../../../docs/bootstrap.md#the-project_context-step-and-the-init-flags).
 Pass the same flags to the preview run and to the confirming run; a changed flag gives exit 4. Quote

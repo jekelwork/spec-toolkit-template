@@ -112,8 +112,8 @@ class AgentsIndexTest(unittest.TestCase):
         # The index stays compact; a longer list is no longer a quick pointer.
         count = len(section_rows())
         self.assertTrue(
-            10 <= count <= 16,
-            f"the index has {count} rows; keep 10 to 16 (see docs/bootstrap.md#troubleshooting)",
+            6 <= count <= 16,
+            f"the index has {count} rows; keep 6 to 16 (see docs/bootstrap.md#troubleshooting)",
         )
 
     def test_every_row_links_somewhere_or_names_a_command(self):

@@ -2,24 +2,27 @@
 
 Before the `pull_request` step's preview, follow the repository's review rule for pull requests
 ([One bootstrap pull request](../../../../docs/bootstrap.md#one-bootstrap-pull-request)). Say in bold
-**I am reviewing the constitution, the roadmap and `project-context.toml` before the pull request. I
-fix what I can myself and ask you only what needs your decision.** Then review the bootstrap files as
-the final diff, and ask the review to also check that the constitution covers every principle or
-section that [Constitution](../../../../docs/bootstrap.md#constitution) lists by name.
+**I am reviewing the project brief, the constitution, the roadmap and `project-context.toml` before
+the pull request. I fix what I can myself and ask you only what needs your decision.** Then review
+the bootstrap files as the final diff, and ask the review to also check that the constitution
+covers every principle or section that
+[Constitution](../../../../docs/bootstrap.md#constitution) lists by name.
 
 The rule that every finding is relayed to the user has an exception for the bootstrap pull request
 only:
 
 - You fix the review's Critical and Required findings yourself through the skills
-  (`speckit-constitution` and `roadmap-write`, never by editing the files), and in the first round
-  also its Optional and Nit findings where feasible: fix them without asking and report them in one
-  line.
+  (`project-brief`, `speckit-constitution` and `roadmap-write`, never by editing the files), and in
+  the first round also its Optional and Nit findings where feasible: fix them without asking and
+  report them in one line.
 - A second round fixes only Critical and Required findings and drops the rest.
-- A finding whose fix would change what the constitution or roadmap decides is still the user's
-  decision: ask these together in one multi-select question.
+- A finding whose fix would change what the brief, the constitution or the roadmap decides is still
+  the user's decision: ask these together in one multi-select question.
 - Name dropped findings and FYI findings only by their count in the chat, and write them, one line
   each with `file:line` where there is one, under `## Review notes` to `bootstrap-review-notes.md` at
-  the repository root (Git ignores it), the only file you write outside the skills.
+  the repository root (Git ignores it), the only file you write outside the skills. A finding that
+  bears on security is the exception: it goes only to the user, never into the notes file or the
+  pull request body.
 - `security-auditor` findings are not covered by this exception (fix Critical and High, relay the
   others as usual). The relay rule applies again after the bootstrap.
 

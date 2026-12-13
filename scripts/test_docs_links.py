@@ -106,6 +106,13 @@ class DocsLinksTest(unittest.TestCase):
                 self.assertEqual(Path(rel).suffix, ".md", f"anchor on non-Markdown: {where}")
                 self.assertIn(anchor, anchors(ROOT / rel), f"no heading for anchor: {where}")
 
+    def test_the_project_brief_heading_comes_before_the_constitution_heading(self):
+        """The `project_brief` step's `doc` anchor (`docs/bootstrap.md#project-brief`) resolves."""
+        text = (ROOT / "docs" / "bootstrap.md").read_text(encoding="utf-8")
+        self.assertIn("project-brief", anchors(ROOT / "docs" / "bootstrap.md"))
+        self.assertIn("\n## Project brief\n", text)
+        self.assertLess(text.index("\n## Project brief\n"), text.index("\n## Constitution\n"))
+
     def test_no_link_to_an_export_excluded_file(self):
         self.assertEqual(excluded_link_failures(doc_files()), [])
 

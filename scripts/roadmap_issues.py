@@ -126,7 +126,8 @@ _TICKED_ITEM = re.compile(r"^(\s*- )\[[xX]\]")
 # ({id}, {title}, {path}). Bodies made before the hash marker existed (no marker) are regenerated only
 # when every line is a line of the current or one of these earlier templates. Commits that changed
 # the body: 3178743 (initial), e10b3e9 (approvals line), fb34ec5 (purpose and steps rewrite),
-# 457ad88 (merge line). Lines the current template shares with them are not repeated here.
+# 457ad88 (merge line), and this change (the rules line). Lines the current template shares with
+# them are not repeated here.
 _LEGACY_LINES = (
     "Planning issue for roadmap entry **{id} — {title}**: create and approve the specification and "
     "plan. Use this issue for the spec-and-plan branch and pull request; merging that pull request "
@@ -156,6 +157,7 @@ _LEGACY_LINES = (
     "constitution wins; 0 is valid only where the constitution allows a solo project), then merge. "
     "Merging closes this issue; Phase 1 is unblocked by the next manual roadmap sync run with "
     "**Apply changes** selected.",
+    "- `AGENTS.md` has the full rules",
 )
 
 # Current lines that carry the entry's title or feature path, which may have changed since the
@@ -289,7 +291,7 @@ def spec_plan_body(entry, feature_path):
         "- Keep the roadmap plan-only; GitHub records specification and implementation progress\n"
         "- Do not run `speckit-tasks` on this branch: the initial `tasks.md` is generated on the "
         "Phase 1 implementation branch after this pull request is merged\n"
-        "- `AGENTS.md` has the full rules\n"
+        "- `AGENTS.md` and the skills in `.agents/skills/` have the full rules\n"
     )
     # The hidden marker is how the sync later tells an unedited body from an edited one.
     return stamp_body_hash(body)
@@ -303,8 +305,22 @@ def roadmap_phase_marker(roadmap_id, phase_key):
     return f"<!-- speckit-roadmap-phase: {roadmap_id}#{phase_key} -->"
 
 
+PHASE_TITLE_ID_SEPARATOR = " · "
+
+
+def phase_title(roadmap_id, number, name):
+    """`<ID> · Phase <N>: <name>`, or `Phase <N>: <name>` without a roadmap ID."""
+    prefix = f"{roadmap_id}{PHASE_TITLE_ID_SEPARATOR}" if roadmap_id else ""
+    return f"{prefix}Phase {number}: {name}"
+
+
+def strip_phase_title_id(title):
+    """The title without a leading `<ID> · ` (the form `phase_title` builds)."""
+    return re.sub(rf"^\d{{3}}{re.escape(PHASE_TITLE_ID_SEPARATOR)}", "", title)
+
+
 def provisional_phase_title(entry):
-    return f"Phase 1: Kickoff — {entry['title']}"
+    return phase_title(entry["id"], 1, f"Kickoff — {entry['title']}")
 
 
 def provisional_phase_body(entry, feature_path):

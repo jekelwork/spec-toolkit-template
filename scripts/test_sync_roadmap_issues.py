@@ -268,8 +268,21 @@ class SpecPlanEditStateTest(unittest.TestCase):
         self.assertEqual("First note", roadmap_issues.spec_plan_edited_line(body, ENTRY_008, PATH_008))
         template = roadmap_issues.spec_plan_body(ENTRY_008, PATH_008)
         self.assertIsNone(roadmap_issues.spec_plan_edited_line(template, ENTRY_008, PATH_008))
-        deleted = template.replace("- `AGENTS.md` has the full rules\n", "")
+        deleted = template.replace(
+            "- `AGENTS.md` and the skills in `.agents/skills/` have the full rules\n", "")
         self.assertIsNone(roadmap_issues.spec_plan_edited_line(deleted, ENTRY_008, PATH_008))
+
+    def test_the_body_points_to_agents_md_and_the_skills_not_the_full_rules(self):
+        body = roadmap_issues.spec_plan_body(ENTRY_008, PATH_008)
+        self.assertIn("`AGENTS.md` and the skills in `.agents/skills/`", body)
+        self.assertNotIn("`AGENTS.md` has the full rules", body)
+
+    def test_a_body_with_the_old_rules_line_is_still_regenerable(self):
+        old = roadmap_issues.spec_plan_body(ENTRY_008, PATH_008).replace(
+            "- `AGENTS.md` and the skills in `.agents/skills/` have the full rules\n",
+            "- `AGENTS.md` has the full rules\n")
+        self.assertIsNone(roadmap_issues.spec_plan_edited_line(
+            roadmap_issues.strip_body_hash(old), ENTRY_008, PATH_008))
 
     def test_stamp_replaces_an_existing_hash(self):
         body = roadmap_issues.spec_plan_body(ENTRY_008, PATH_008)
@@ -468,7 +481,7 @@ class RoadmapIssueSyncTest(unittest.TestCase):
         self.assertEqual("Epic", epic["labels"][0])
         self.assertCountEqual(["Planning"], spec_plan["labels"])
         self.assertEqual(["Story"], phase1["labels"])
-        self.assertEqual("Phase 1: Kickoff — Planned Feature", phase1["title"])
+        self.assertEqual("900 · Phase 1: Kickoff — Planned Feature", phase1["title"])
         self.assertIn(
             roadmap_issues.roadmap_phase_marker("900", "phase-1"), phase1["body"]
         )
@@ -483,6 +496,32 @@ class RoadmapIssueSyncTest(unittest.TestCase):
                                      if "900" in i["body"] or "specs/900" in i["body"]]))
         self.assertEqual({self.find(roadmap_issues.roadmap_marker("901"))["number"]},
                          self.fake.blockers[epic["number"]])
+
+    def test_provisional_phase_title_starts_with_the_roadmap_id(self):
+        entry = {"id": "007", "title": "Board views"}
+
+        self.assertEqual(
+            "007 \u00b7 Phase 1: Kickoff \u2014 Board views",
+            roadmap_issues.provisional_phase_title(entry),
+        )
+
+    def test_open_provisional_phase_1_with_old_title_is_retitled_on_one_dry_run_line(self):
+        self.run_sync("--id", "900", "--apply")
+        phase1 = self.phase1()
+        phase1["title"] = "Phase 1: Kickoff \u2014 Planned Feature"
+
+        result, output = self.run_sync("--id", "900")
+
+        self.assertEqual(0, result)
+        line = (
+            f"[dry-run] update #{phase1['number']} (provisional Phase 1): "
+            "title \u2192 900 \u00b7 Phase 1: Kickoff \u2014 Planned Feature"
+        )
+        self.assertEqual(1, output.count(line))
+        self.assertEqual("Phase 1: Kickoff \u2014 Planned Feature", phase1["title"])
+
+        self.run_sync("--id", "900", "--apply")
+        self.assertEqual("900 \u00b7 Phase 1: Kickoff \u2014 Planned Feature", phase1["title"])
 
     def test_provisional_phase_1_body_describes_when_the_blocker_is_removed(self):
         self.run_sync("--apply")
@@ -687,7 +726,8 @@ class RoadmapIssueSyncTest(unittest.TestCase):
     def test_spec_plan_with_a_deleted_template_line_is_left_unchanged_and_warned(self):
         self.run_sync("--id", "900", "--apply")
         spec_plan = self.find(roadmap_issues.planning_marker("900", "spec-plan"))
-        body = spec_plan["body"].replace("- `AGENTS.md` has the full rules\n", "")
+        body = spec_plan["body"].replace(
+            "- `AGENTS.md` and the skills in `.agents/skills/` have the full rules\n", "")
         spec_plan["body"] = body
 
         _, output = self.run_sync("--id", "900", "--apply")
@@ -753,7 +793,7 @@ class RoadmapIssueSyncTest(unittest.TestCase):
 
         self.assertEqual(3, len(self.fake.issues))
         self.assertEqual(original_phase1["number"], self.phase1("900", "renamed-feature")["number"])
-        self.assertEqual("Phase 1: Kickoff — Renamed Feature", original_phase1["title"])
+        self.assertEqual("900 · Phase 1: Kickoff — Renamed Feature", original_phase1["title"])
         self.assertIn(
             roadmap_issues.roadmap_phase_marker("900", "phase-1"), original_phase1["body"]
         )
@@ -1116,7 +1156,7 @@ class RoadmapIssueSyncTest(unittest.TestCase):
         self.assertEqual(0, result)
         self.assertIn("[dry-run] create Feature: 900 Planned Feature", output)
         self.assertIn("spec-plan planning issue for 900 a sub-issue", output)
-        self.assertIn("create Phase 1: Kickoff — Planned Feature", output)
+        self.assertIn("create 900 · Phase 1: Kickoff — Planned Feature", output)
         self.assertIn("provisional Phase 1 for 900 a sub-issue of its epic", output)
         self.assertIn("provisional Phase 1 for 900 blocked by its spec-plan issue", output)
         self.assertNotIn("tasks planning", output)
@@ -1233,6 +1273,63 @@ class RoadmapIssueSyncTest(unittest.TestCase):
         new = self.phase1()
         self.assertNotEqual(old["number"], new["number"])
         self.assertEqual("Planned", self.fake.project_items[new["number"]]["status"])
+
+    def auto_added_first(self, hidden):
+        """Create the issues, then put each one on the board as the board's auto-add would."""
+        self.write_roadmap(roadmap_entry("900", "Planned Feature"))
+        self.run_sync("--apply")
+        epic = self.find(roadmap_issues.roadmap_marker("900"))
+        planning = [
+            self.find(roadmap_issues.planning_marker("900", key))
+            for key, _ in roadmap_issues.PLANNING
+        ]
+        phase1 = self.phase1()
+        issues = [epic, *planning, phase1]
+        for issue in issues:
+            self.fake.project_items[issue["number"]] = {
+                "id": f"PVTI_{issue['number']}", "status": "Backlog", "order": None,
+            }
+            if hidden:
+                self.fake.hidden_items.add(issue["number"])
+        return epic, planning, phase1
+
+    def assert_sync_set_order_and_status(self, epic, planning, phase1):
+        items = self.fake.project_items
+        self.assertEqual(1, items[epic["number"]]["order"])
+        self.assertEqual("Planned", items[phase1["number"]]["status"])
+        # Only the provisional Phase 1 is moved to Planned; the others keep the board's status.
+        self.assertEqual("Backlog", items[epic["number"]]["status"])
+        self.assertEqual(
+            ["Backlog"] * len(planning), [items[issue["number"]]["status"] for issue in planning]
+        )
+
+    def test_sync_keeps_items_the_board_auto_added_first_when_visible(self):
+        epic, planning, phase1 = self.auto_added_first(hidden=False)
+
+        with patch.object(
+            sync_roadmap_issues.project_board, "add_issue_to_project",
+            wraps=sync_roadmap_issues.project_board.add_issue_to_project,
+        ) as add:
+            self.run_sync("--apply", skip_project=False)
+
+        add.assert_not_called()  # a visible item is looked up first, never added again
+        self.assert_sync_set_order_and_status(epic, planning, phase1)
+
+    def test_sync_keeps_items_the_board_auto_added_first_when_the_add_is_refused(self):
+        epic, planning, phase1 = self.auto_added_first(hidden=True)
+
+        with patch.object(
+            sync_roadmap_issues.project_board, "add_issue_to_project",
+            wraps=sync_roadmap_issues.project_board.add_issue_to_project,
+        ) as add:
+            self.run_sync("--apply", skip_project=False)
+
+        # Each add was attempted and refused; the item the board added first is kept.
+        added = sorted(call.args[2] for call in add.call_args_list)
+        self.assertEqual(
+            sorted([epic["number"], *(i["number"] for i in planning), phase1["number"]]), added
+        )
+        self.assert_sync_set_order_and_status(epic, planning, phase1)
 
     def test_project_items_are_still_added_when_order_field_is_missing(self):
         self.write_roadmap(roadmap_entry("900", "Planned Feature"))
@@ -1384,7 +1481,7 @@ class RoadmapIssueSyncTest(unittest.TestCase):
 
         self.run_sync("--id", "900", "--apply")
 
-        self.assertEqual("Phase 1: Kickoff — Planned Feature", phase1["title"])
+        self.assertEqual("900 · Phase 1: Kickoff — Planned Feature", phase1["title"])
         self.assertIn("speckit-tasks", phase1["body"])
 
     def test_project_phase_1_planned_status_is_not_overwritten(self):

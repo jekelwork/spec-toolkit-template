@@ -563,6 +563,205 @@ class RoadmapGateTest(unittest.TestCase):
         self.assertEqual(decision["result"], "pass")
         self.assertEqual(decision["branch_type"], "issue")
 
+    def test_status_that_contradicts_its_dependencies_is_rejected(self):
+        ready_with_blocker = {**READY, "dependencies": [{"id": "005", "satisfied": False}]}
+        blocked_with_all_satisfied = {
+            **BLOCKED, "dependencies": [{"id": "005", "satisfied": True}]}
+        blocked_without_dependencies = {**BLOCKED, "dependencies": []}
+        for status in (ready_with_blocker, blocked_with_all_satisfied,
+                       blocked_without_dependencies):
+            with self.subTest(status=status), self.assertRaisesRegex(
+                dependencies.InvalidData, "inconsistent dependency data"
+            ):
+                roadmap_gate.evaluate_phase_status(
+                    "012", status, {"prerequisites-acknowledged"}, accept_acknowledgement)
+
+    def test_consistent_ready_and_blocked_statuses_are_not_rejected(self):
+        ready_with_satisfied = {**READY, "dependencies": [{"id": "005", "satisfied": True}]}
+        self.assertEqual(roadmap_gate.evaluate_phase_status(
+            "012", ready_with_satisfied, set(), accept_acknowledgement)["result"], "pass")
+        self.assertEqual(roadmap_gate.evaluate_phase_status(
+            "012", BLOCKED, set(), accept_acknowledgement)["result"], "blocked")
+
+    def test_ready_pass_is_not_an_override(self):
+        decision = roadmap_gate.evaluate_phase_status(
+            "012", READY, {"prerequisites-acknowledged"}, accept_acknowledgement)
+        self.assertEqual(decision["result"], "pass")
+        self.assertIs(decision["override"], False)
+        self.assertNotIn("blockers", decision)
+
+    def test_main_exits_zero_for_a_ready_phase_pull_request(self):
+        event = {"number": 123, "pull_request": {
+            "number": 123, "head": {"ref": "101-phase-1-build-feature"}}}
+        chain = [issue(101), issue(90, "<!-- speckit-roadmap: 012 -->")]
+        with (
+            patch.dict(roadmap_gate.os.environ,
+                       {"GITHUB_EVENT_PATH": "event.json", "GITHUB_REPOSITORY": "owner/repo"},
+                       clear=True),
+            patch.object(Path, "read_text", return_value=json.dumps(event)),
+            patch.object(roadmap_gate.check_roadmap, "validate_roadmap", return_value=ENTRIES),
+            patch.object(roadmap_gate, "load_issue_chain", return_value=chain),
+            patch.object(roadmap_gate, "live_roadmap_status", return_value=READY),
+            patch.object(roadmap_gate, "github_pr_labels", return_value=set()),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(roadmap_gate.main(), 0)
+        self.assertEqual(json.loads(output.getvalue())["result"], "pass")
+        self.assertEqual(errors.getvalue(), "")
+
+    def test_live_status_returns_a_good_answer_for_each_exit_code(self):
+        for code, result in ((0, "ready"), (1, "blocked"), (2, "error")):
+            answer = {"result": result, "entry": {"id": "005"}, "diagnostics": [],
+                      "dependencies": []}
+            with self.subTest(code=code), patch.object(
+                roadmap_gate.subprocess, "run",
+                return_value=subprocess.CompletedProcess([], code, json.dumps(answer), "")
+            ) as run:
+                self.assertEqual(roadmap_gate.live_roadmap_status("005"), answer)
+                self.assertEqual(run.call_args.args[0], [
+                    roadmap_gate.sys.executable,
+                    str(roadmap_gate.ROOT / "scripts" / "roadmap_status.py"),
+                    "--id", "005", "--json"])
+                self.assertEqual(run.call_args.kwargs["cwd"], roadmap_gate.ROOT)
+                self.assertIs(run.call_args.kwargs["check"], False)
+
+    def test_live_status_rejects_non_object_entry_and_non_object_answer(self):
+        for output in (json.dumps("ready"), json.dumps(None),
+                       json.dumps({"result": "ready", "entry": "005"}),
+                       json.dumps({"result": "ready"})):
+            with self.subTest(output=output), patch.object(
+                roadmap_gate.subprocess, "run",
+                return_value=subprocess.CompletedProcess([], 0, output, "")
+            ), self.assertRaisesRegex(dependencies.InvalidData, "invalid status data"):
+                roadmap_gate.live_roadmap_status("005")
+
+    def test_run_event_reads_issues_parents_labels_events_and_status_from_github(self):
+        event = {"number": 123, "pull_request": {
+            "number": 123, "head": {"ref": "101-phase-1-build-feature"}}}
+        issues = {101: issue(101), 90: issue(90, "<!-- speckit-roadmap: 012 -->")}
+        calls = []
+
+        def answer(code, output="", error=""):
+            return subprocess.CompletedProcess([], code, output, error)
+
+        def fake_run(command, **kwargs):
+            calls.append((command, kwargs))
+            if command[0] == "gh":
+                path = command[-1] if "--jq" not in command else command[-3]
+                if path == "repos/owner/repo/issues/101":
+                    return answer(0, json.dumps(issues[101]))
+                if path == "repos/owner/repo/issues/90":
+                    return answer(0, json.dumps(issues[90]))
+                if path == "repos/owner/repo/issues/101/parent":
+                    return answer(0, "90")
+                if path == "repos/owner/repo/issues/90/parent":
+                    return answer(1, "", "gh: Not Found (HTTP 404)")
+                if path == "repos/owner/repo/issues/123/labels?per_page=100":
+                    return answer(0, json.dumps([[{"name": "prerequisites-acknowledged"}]]))
+                if path == "repos/owner/repo/issues/123/events?per_page=100":
+                    return answer(0, json.dumps([[labeled()]]))
+            elif command[1].endswith("roadmap_status.py"):
+                return answer(1, json.dumps(BLOCKED))
+            self.fail(f"unexpected command {command}")
+
+        with (
+            patch.object(roadmap_gate.check_roadmap, "validate_roadmap", return_value=ENTRIES),
+            patch.object(roadmap_gate.subprocess, "run", side_effect=fake_run),
+        ):
+            decision = roadmap_gate.run_event(event, "owner/repo")
+
+        self.assertEqual(decision["result"], "pass")
+        self.assertIs(decision["override"], True)
+        self.assertEqual(decision["roadmap_id"], "012")
+        self.assertEqual(decision["blockers"], ["005"])
+        commands = [command for command, _ in calls]
+        issue_jq = "{number, body, state, state_reason, labels: [.labels[].name]}"
+        self.assertEqual(commands, [
+            ["gh", "api", "repos/owner/repo/issues/101", "--jq", issue_jq],
+            ["gh", "api", "repos/owner/repo/issues/101/parent", "--jq", ".number"],
+            ["gh", "api", "repos/owner/repo/issues/90", "--jq", issue_jq],
+            ["gh", "api", "repos/owner/repo/issues/90/parent", "--jq", ".number"],
+            [roadmap_gate.sys.executable,
+             str(roadmap_gate.ROOT / "scripts" / "roadmap_status.py"),
+             "--id", "012", "--json"],
+            ["gh", "api", "--paginate", "--slurp",
+             "repos/owner/repo/issues/123/labels?per_page=100"],
+            ["gh", "api", "--paginate", "--slurp",
+             "repos/owner/repo/issues/123/events?per_page=100"],
+        ])
+        for command, kwargs in calls:
+            self.assertIs(kwargs["check"], False, command)
+            self.assertIs(kwargs["capture_output"], True, command)
+            self.assertIs(kwargs["text"], True, command)
+
+    def test_issue_chain_accepts_a_null_body(self):
+        issues = {
+            101: {**issue(101), "body": None},
+            90: issue(90, "<!-- speckit-roadmap: 012 -->"),
+            80: {**issue(80), "body": None},
+        }
+        parents = {101: 90, 90: 80}
+        chain = roadmap_gate.load_issue_chain(101, issues.__getitem__, parents.get)
+        self.assertEqual([item["number"] for item in chain], [101, 90, 80])
+        self.assertEqual(roadmap_gate.roadmap_id_from_issue_chain(chain, ENTRIES), "012")
+
+    def test_issue_chain_rejects_malformed_issue_answers(self):
+        number_error = "invalid data for issue #101"
+        body_error = "invalid body for issue #101"
+        for label, answer, message in (
+            ("wrong number", issue(999), number_error),
+            ("number as text", {**issue(101), "number": "101"}, number_error),
+            ("missing number", {"body": ""}, number_error),
+            ("list answer", [issue(101)], number_error),
+            ("null answer", None, number_error),
+            ("text answer", "issue", number_error),
+            ("integer body", {**issue(101), "body": 5}, body_error),
+            ("list body", {**issue(101), "body": ["text"]}, body_error),
+        ):
+            with self.subTest(label), self.assertRaisesRegex(
+                dependencies.InvalidData, message
+            ):
+                roadmap_gate.load_issue_chain(101, lambda number: answer, lambda number: None)
+
+    def test_issue_chain_rejects_invalid_issue_and_parent_numbers(self):
+        for start in (0, -1, True, "101", 1.0):
+            with self.subTest(start=start), self.assertRaisesRegex(
+                dependencies.InvalidData, "invalid parent issue number"
+            ):
+                roadmap_gate.load_issue_chain(start, lambda number: issue(number),
+                                              lambda number: None)
+        for parent in (0, -3, True, "90", 90.0, [90]):
+            with self.subTest(parent=parent), self.assertRaisesRegex(
+                dependencies.InvalidData, "invalid parent for issue #101"
+            ):
+                roadmap_gate.load_issue_chain(101, lambda number: issue(number),
+                                              lambda number: parent)
+
+    def test_issue_chain_asks_for_each_issue_and_its_parent_once(self):
+        fetched, parents_read = [], []
+
+        def fetch_issue(number):
+            fetched.append(number)
+            return issue(number)
+
+        def fetch_parent(number):
+            parents_read.append(number)
+            return {101: 90}.get(number)
+
+        roadmap_gate.load_issue_chain(101, fetch_issue, fetch_parent)
+        self.assertEqual(fetched, [101, 90])
+        self.assertEqual(parents_read, [101, 90])
+
+    def test_roadmap_marker_found_twice_is_rejected(self):
+        marker = "<!-- speckit-roadmap: 012 -->"
+        for body in (marker + "\n" + marker, f"{marker} text {marker}"):
+            chain = [issue(101), issue(90, body)]
+            with self.subTest(body=body), self.assertRaisesRegex(
+                dependencies.InvalidData, "duplicate roadmap marker for 012 on issue #90"
+            ):
+                roadmap_gate.roadmap_id_from_issue_chain(chain, ENTRIES)
+
     def test_workflow_uses_trusted_base_and_read_only_permissions(self):
         workflow = (ROOT / ".github/workflows/roadmap-gate.yml").read_text(encoding="utf-8")
         self.assertIn("pull_request_target:", workflow)

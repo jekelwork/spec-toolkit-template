@@ -1,6 +1,5 @@
 [project]
 name = "Example project"
-description = "Describe your project."
 
 [github_project]
 owner = "example-org"
@@ -13,3 +12,17 @@ number = 123
 # github` applies it to the branch ruleset, so keep it equal to the constitution.
 [review]
 required_approvals = 0
+
+# Optional. Blast radius reports (scripts/blast_radius.py): which agent profile handles each kind
+# of work, and the two or three outcomes nobody can undo and nobody notices by looking.
+# A route is a profile name, or a table with the profile and the `paths` of its files. The pull
+# request report (scripts/pr_blast_radius.py) matches files only by a route's `paths`; a file in
+# no route is rated normal.
+[blast_radius.routes]
+docs = { profile = "default", paths = ["docs/**"] }
+code = { profile = "implementation", paths = ["src/**"] }
+
+[[blast_radius.irreversible_failures]]
+name = "data-loss"
+outcome = "a migration deletes production records without a backup: every affected record is lost"
+paths = ["migrations/**"]
