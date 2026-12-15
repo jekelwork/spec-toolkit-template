@@ -14,14 +14,17 @@ it does not say "test" outside its paths. Config, docs and tasks naming no file 
 classified.
 
 Exit 1: a group's first certain implementation task comes before its first certain test task
-(both IDs are printed), or a file cannot be read. Tasks it cannot classify only print a warning.
+(both IDs are printed), a line starts like a task but is not read as one (`T01`, `T001:`; see
+task_line.py), or a file cannot be read. Tasks it cannot classify only print a warning.
 """
 
 import re
 import sys
 from pathlib import Path
 
-TASK = re.compile(r"[-*] \[[ xX]\] (T\d+)\b(.*)")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from task_line import is_malformed_task_line, read_task_line  # noqa: E402
+
 STORY_TAG = re.compile(r"\[(US\d+)\]")
 STORY_HEADING = re.compile(r"user stor(?:y|ies)", re.IGNORECASE)
 PATH = re.compile(r"[\w.@-]+(?:/[\w.@-]+)+/?|[\w-]+\.[A-Za-z]\w*")
@@ -80,16 +83,16 @@ def read_groups(text):
             heading, task = line[3:].strip(), None
             story_phase = bool(re.match(r"Phase\b", heading) and STORY_HEADING.search(heading))
             continue
-        match = TASK.match(line)
-        if match:
+        parsed = read_task_line(line)
+        if parsed:
             task = None
-            tag = STORY_TAG.search(match.group(2))
+            tag = STORY_TAG.search(parsed.text)
             if tag or story_phase:
                 key = (heading, tag.group(1) if tag else None)
                 if key not in groups:
                     groups[key] = []
                     order.append(key)
-                task = [match.group(1), match.group(2)]
+                task = [parsed.task_id, parsed.text]
                 groups[key].append(task)
         elif task is not None and line.startswith((" ", "\t")) and line.strip():
             task[1] += " " + line.strip()
@@ -101,8 +104,12 @@ def read_groups(text):
 
 def check_file(path):
     """(failures, warnings, number of groups checked) for one tasks.md."""
-    failures, warnings = [], []
-    groups = read_groups(Path(path).read_text(encoding="utf-8"))
+    text = Path(path).read_text(encoding="utf-8")
+    failures = [f"{path}:{number}: not read as a task: {line.strip()!r}. Write `- [ ] T001 text`: "
+                "`T` and 3 or more digits, then a space or the end of the line."
+                for number, line in enumerate(text.split("\n"), 1) if is_malformed_task_line(line)]
+    warnings = []
+    groups = read_groups(text)
     for label, tasks in groups:
         first = {}
         for task_id, body in tasks:

@@ -15,7 +15,8 @@ pre-commit:
       run: npx --no-install prettier --log-level warn --write {staged_files}
       stage_fixed: true
     secrets:
-      run: node scripts/check-secrets.mjs {staged_files}
+      # Reads the staged content from the Git index, not the files on disk.
+      run: node scripts/check-secrets.mjs --staged
     agent-setup:
       # Only the check (the same as CI), never sync: the generated files are git-ignored, so the commit
       # does not need them. A commit that only deletes files does not trigger this hook; CI does.

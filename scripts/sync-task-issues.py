@@ -41,6 +41,7 @@ import pr_conventions  # noqa: E402
 import project_context  # noqa: E402
 import roadmap_issues  # noqa: E402
 import github_issue_comments  # noqa: E402
+from task_line import read_task_line  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV = dict(os.environ, GH_PAGER="cat", GH_PROMPT_DISABLED="1")
@@ -159,19 +160,18 @@ def parse_feature(path):
         if current_phase and re.match(r"\*\*(Purpose|Goal|Checkpoint)\*\*:", line):
             current_phase["summary"].append(line)
 
-        task_match = re.match(r"- \[([ xX])\] (T\d{3,})\s+(.*)", line)
-        if not task_match:
+        task = read_task_line(line)
+        if not task:
             continue
         if current_phase is None:
             sys.exit(f"Task appears before the first phase in {path}: {line}")
 
-        checkbox, task_id, rest = task_match.groups()
         tasks.append(
             {
-                "id": task_id,
-                "text": f"{task_id} {rest}",
+                "id": task.task_id,
+                "text": f"{task.task_id} {task.text}".rstrip(),
                 "phase_key": current_phase["key"],
-                "done": checkbox != " ",
+                "done": task.done,
             }
         )
 

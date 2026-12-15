@@ -125,6 +125,14 @@ class CheckTasksOrderTest(unittest.TestCase):
 
         self.assertEqual(1, code)
 
+    def test_a_line_that_looks_like_a_task_but_is_not_read_as_one_fails(self):
+        impl = "- [ ] T010: [US1] Implement `scripts/boards.py`"
+
+        code, _, err = self.check(tasks(impl, TEST_TASK))
+
+        self.assertEqual(1, code)
+        self.assertIn(":5: not read as a task", err)
+
     def test_the_word_test_must_be_outside_the_paths(self):
         impl = "- [ ] T001 [US1] Implement src/a.py (see test_a.py)"
         test = "- [ ] T002 [US1] Write a test in `tests/a.py`"

@@ -33,11 +33,12 @@ PARSE_FIXTURE_TASKS = """# Tasks: Example Feature
 ## Phase 2: Foundational
 
 - [ ] T060 Added late but belongs to Phase 2 (depends on T001)
-- [ ] T003 Write the first test
+* [ ] T003 Write the first test
 
 ## Phase 4: Polish (numbers may have gaps)
 
 - [ ] T004 Final review
+- [ ] T005
 """
 
 
@@ -87,11 +88,11 @@ class SyncTaskIssuesTest(unittest.TestCase):
             ["**Purpose**: Prepare the project."], feature["phases"][0]["summary"]
         )
         self.assertEqual(
-            ["T001", "T002", "T060", "T003", "T004"],
+            ["T001", "T002", "T060", "T003", "T004", "T005"],
             [task["id"] for task in feature["tasks"]],
         )
         self.assertEqual(
-            [True, True, False, False, False],
+            [True, True, False, False, False, False],
             [task["done"] for task in feature["tasks"]],
         )
         task_060 = next(task for task in feature["tasks"] if task["id"] == "T060")
@@ -99,6 +100,7 @@ class SyncTaskIssuesTest(unittest.TestCase):
         self.assertEqual(
             "T060 Added late but belongs to Phase 2 (depends on T001)", task_060["text"]
         )
+        self.assertEqual("T005", feature["tasks"][-1]["text"])  # no text, no trailing space
 
     def test_no_task_issue_or_dependency_logic_remains(self):
         for name in (

@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, test } from 'node:test'
 
@@ -400,6 +408,410 @@ test('accepts a binary file without a token', () => {
   const bytes = Buffer.alloc(8192)
   for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 7) % 256
   const result = scan('image.bin', bytes)
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
+})
+
+// Staged mode: the scanner reads each staged entry's content from the Git index of a temporary repository.
+const backslashU = '\\' + 'u' // the start of a printed \uXXXX escape
+
+// The environment drops every inherited GIT_ variable and ignores the global and system Git config.
+const hermeticEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+}
+
+function gitWithEnv(cwd, extraEnv, ...args) {
+  const result = spawnSync(
+    'git',
+    ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', ...args],
+    { cwd, env: { ...hermeticEnv, ...extraEnv }, encoding: 'utf8' },
+  )
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr}`)
+  return result.stdout
+}
+
+function git(cwd, ...args) {
+  return gitWithEnv(cwd, {}, ...args)
+}
+
+function makeRepo() {
+  const repo = join(directory, 'repo')
+  mkdirSync(repo)
+  git(repo, 'init', '--quiet')
+  return repo
+}
+
+function scanStaged(cwd, extraEnv = {}) {
+  const result = spawnSync(process.execPath, [scanner, '--staged'], {
+    cwd,
+    env: { ...hermeticEnv, ...extraEnv },
+    encoding: 'utf8',
+  })
+  assert.ifError(result.error)
+  assert.equal(result.signal, null)
+  return result
+}
+
+test('staged mode reads the staged copy, not the copy on disk', () => {
+  const repo = makeRepo()
+  writeFileSync(join(repo, 'app.txt'), `TOKEN=${githubToken}\n`)
+  git(repo, 'add', 'app.txt')
+  writeFileSync(join(repo, 'app.txt'), 'TOKEN=placeholder\n')
+  const result = scanStaged(repo)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('app.txt:1: looks like a GitHub personal token'))
+  assert.ok(result.stderr.includes('Refusing to commit'))
+})
+
+test('staged mode scans a staged file that is not on disk', () => {
+  const repo = makeRepo()
+  writeFileSync(join(repo, 'gone.txt'), `TOKEN=${githubToken}\n`)
+  git(repo, 'add', 'gone.txt')
+  rmSync(join(repo, 'gone.txt'))
+  const result = scanStaged(repo)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('gone.txt:1: looks like a GitHub personal token'))
+})
+
+test('staged mode ignores a token that is only in an unstaged edit', () => {
+  const repo = makeRepo()
+  writeFileSync(join(repo, 'app.txt'), 'TOKEN=placeholder\n')
+  git(repo, 'add', 'app.txt')
+  writeFileSync(join(repo, 'app.txt'), `TOKEN=${githubToken}\n`)
+  const result = scanStaged(repo)
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
+})
+
+test(
+  'staged mode scans a staged symlink as its link path',
+  { skip: process.platform === 'win32' },
+  () => {
+    const repo = makeRepo()
+    writeFileSync(join(repo, 'target.txt'), `TOKEN=${githubToken}\n`)
+    symlinkSync('target.txt', join(repo, 'link.txt'))
+    git(repo, 'add', 'link.txt')
+    const result = scanStaged(repo)
+    assert.equal(result.status, 0)
+    assert.equal(result.stderr, '')
+  },
+)
+
+test('staged mode scans a staged file over 1 MiB with a token at its end', () => {
+  const repo = makeRepo()
+  const filler = 'x'.repeat(79) + '\n'
+  const lines = Math.ceil((1.5 * 1024 * 1024) / filler.length)
+  writeFileSync(join(repo, 'big.txt'), `${filler.repeat(lines)}TOKEN=${githubToken}\n`)
+  git(repo, 'add', 'big.txt')
+  const result = scanStaged(repo)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes(`big.txt:${lines + 1}: looks like a GitHub personal token`))
+})
+
+test('staged mode passes with nothing staged', () => {
+  const repo = makeRepo()
+  const result = scanStaged(repo)
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
+})
+
+test('staged mode passes when the only staged change is a deletion', () => {
+  const repo = makeRepo()
+  writeFileSync(join(repo, 'old.txt'), `TOKEN=${githubToken} # secret-scan:ignore\n`)
+  git(repo, 'add', 'old.txt')
+  git(repo, 'commit', '--quiet', '-m', 'add')
+  git(repo, 'rm', '--quiet', 'old.txt')
+  const result = scanStaged(repo)
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
+})
+
+test('staged mode reports a path with spaces, non-ASCII characters and a newline', () => {
+  const repo = makeRepo()
+  const name = 'sp ace/ä ö\nline.txt'
+  mkdirSync(join(repo, 'sp ace'))
+  writeFileSync(join(repo, name), `TOKEN=${githubToken}\n`)
+  git(repo, 'add', '--', name)
+  const result = scanStaged(repo)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes(`✖ sp ace/ä ö${backslashU}000aline.txt:1: looks like`))
+})
+
+test('staged mode scans a modified file in a repository that has a commit', () => {
+  const repo = makeRepo()
+  writeFileSync(join(repo, 'app.txt'), 'TOKEN=placeholder\n')
+  git(repo, 'add', 'app.txt')
+  git(repo, 'commit', '--quiet', '-m', 'add')
+  writeFileSync(join(repo, 'app.txt'), `TOKEN=placeholder\nTOKEN=${githubToken}\n`)
+  git(repo, 'add', 'app.txt')
+  const result = scanStaged(repo)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('app.txt:2: looks like a GitHub personal token'))
+})
+
+test('staged mode scans a file on a branch without commits', () => {
+  const repo = makeRepo()
+  writeFileSync(join(repo, 'first.txt'), `TOKEN=${githubToken}\n`)
+  git(repo, 'add', 'first.txt')
+  const result = scanStaged(repo)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('first.txt:1: looks like a GitHub personal token'))
+})
+
+test('staged mode skips a staged submodule entry', () => {
+  const repo = makeRepo()
+  git(repo, 'update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},sub`)
+  const result = scanStaged(repo)
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
+})
+
+test('staged mode outside a Git repository fails with a message', () => {
+  const result = spawnSync(process.execPath, [scanner, '--staged'], {
+    cwd: directory,
+    env: { ...hermeticEnv, GIT_CEILING_DIRECTORIES: dirname(directory) },
+    encoding: 'utf8',
+  })
+  assert.ifError(result.error)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('✖ staged files: could not be listed'))
+  assert.ok(result.stderr.includes('not a git repository'))
+})
+
+test('staged mode honors the ignore marker', () => {
+  const repo = makeRepo()
+  writeFileSync(join(repo, 'fixture.txt'), `TOKEN=${githubToken} # secret-scan:ignore\n`)
+  git(repo, 'add', 'fixture.txt')
+  const result = scanStaged(repo)
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
+})
+
+test('the pre-commit secrets job runs the scanner in staged mode', () => {
+  const config = readFileSync(new URL('../lefthook.yml', import.meta.url), 'utf8')
+  const job = config.match(/^ {4}secrets:\n((?: {6}.*\n)+)/m)
+  assert.ok(job, 'lefthook.yml has a secrets job')
+  const run = job[1].split('\n').find((line) => line.trim().startsWith('run:'))
+  assert.equal(run.trim(), 'run: node scripts/check-secrets.mjs --staged')
+})
+
+test('staged mode reports a staged blob that cannot be read and still scans the others', () => {
+  const repo = makeRepo()
+  writeFileSync(join(repo, 'a-lost.txt'), 'lost\n')
+  writeFileSync(join(repo, 'b-token.txt'), `TOKEN=${githubToken}\n`)
+  git(repo, 'add', 'a-lost.txt', 'b-token.txt')
+  const id = git(repo, 'rev-parse', ':a-lost.txt').trim()
+  rmSync(join(repo, '.git', 'objects', id.slice(0, 2), id.slice(2)))
+  const result = scanStaged(repo)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('✖ a-lost.txt: could not be scanned'))
+  assert.ok(result.stderr.includes('check it by hand'))
+  assert.ok(result.stderr.includes('b-token.txt:1: looks like a GitHub personal token'))
+})
+
+function runScanner(args) {
+  const result = spawnSync(process.execPath, [scanner, ...args], {
+    cwd: directory,
+    env: hermeticEnv,
+    encoding: 'utf8',
+  })
+  assert.ifError(result.error)
+  return result
+}
+
+test('a misspelled option exits 2 with a usage message', () => {
+  const result = runScanner(['--stagd'])
+  assert.equal(result.status, 2)
+  assert.equal(result.stderr, 'usage: check-secrets.mjs --staged | <path>...\n')
+})
+
+test('--staged combined with another argument exits 2 with a usage message', () => {
+  const result = runScanner(['--staged', 'x'])
+  assert.equal(result.status, 2)
+  assert.equal(result.stderr, 'usage: check-secrets.mjs --staged | <path>...\n')
+})
+
+test('no arguments exits 2 with a usage message', () => {
+  const result = runScanner([])
+  assert.equal(result.status, 2)
+  assert.equal(result.stderr, 'usage: check-secrets.mjs --staged | <path>...\n')
+})
+
+test('staged mode reports a token staged elsewhere when diff.relative is set and run from a subdirectory', () => {
+  const repo = makeRepo()
+  mkdirSync(join(repo, 'sub'))
+  writeFileSync(join(repo, 'top.txt'), `TOKEN=${githubToken}\n`)
+  git(repo, 'add', 'top.txt')
+  git(repo, 'config', 'diff.relative', 'true')
+  const result = scanStaged(join(repo, 'sub'))
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('top.txt:1: looks like a GitHub personal token'))
+})
+
+test('staged mode reads the index that GIT_INDEX_FILE names', () => {
+  const repo = makeRepo()
+  const otherIndex = join(directory, 'other-index')
+  writeFileSync(join(repo, 'app.txt'), `TOKEN=${githubToken}\n`)
+  gitWithEnv(repo, { GIT_INDEX_FILE: otherIndex }, 'add', 'app.txt')
+  assert.equal(scanStaged(repo).status, 0)
+  const result = scanStaged(repo, { GIT_INDEX_FILE: otherIndex })
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('app.txt:1: looks like a GitHub personal token'))
+})
+
+test('staged mode prints a control character in a file name as an escape', () => {
+  const repo = makeRepo()
+  const name = 'esc\u001b[31m.txt'
+  writeFileSync(join(repo, name), `TOKEN=${githubToken}\n`)
+  git(repo, 'add', '--', name)
+  const result = scanStaged(repo)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes(`✖ esc${backslashU}001b[31m.txt:1: looks like`))
+  assert.ok(!result.stderr.includes('\u001b'))
+})
+
+test('path mode prints a control character in a file name as an escape', () => {
+  const name = 'esc\u001b[31m.txt'
+  const file = join(directory, name)
+  writeFileSync(file, `TOKEN=${githubToken}\n`)
+  const result = spawnSync(process.execPath, [scanner, file], { encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes(`esc${backslashU}001b[31m.txt:1: looks like`))
+  assert.ok(!result.stderr.includes('\u001b'))
+})
+
+// A fake `git` first on PATH answers the three commands the scanner runs with fixed output.
+// `diff` and `catFile` are printf format strings (\0 is a NUL byte, \n a newline).
+const sampleId = 'a'.repeat(40)
+const zeroId = '0'.repeat(40)
+const sampleDiff = `:100644 100644 ${zeroId} ${sampleId} M\\0a.txt\\0`
+
+function scanStagedWithFakeGit({ diff, catFile, diffShell = `printf '${diff}'` }) {
+  const bin = join(directory, 'fake-bin')
+  mkdirSync(bin)
+  const script = `#!/bin/sh
+[ "$1" = --no-replace-objects ] || exit 3
+shift
+case "$1" in
+  rev-parse) exit 0 ;;
+  diff) ${diffShell} ;;
+  cat-file) cat > /dev/null; printf '${catFile}' ;;
+esac
+`
+  writeFileSync(join(bin, 'git'), script, { mode: 0o755 })
+  const result = spawnSync(process.execPath, [scanner, '--staged'], {
+    cwd: directory,
+    env: { ...hermeticEnv, PATH: `${bin}${delimiter}${process.env.PATH}` },
+    encoding: 'utf8',
+  })
+  assert.ifError(result.error)
+  return result
+}
+
+const fakeGit = { skip: process.platform === 'win32' }
+
+test('staged mode scans the output of a fake git that answers correctly', fakeGit, () => {
+  const result = scanStagedWithFakeGit({
+    diff: sampleDiff,
+    catFile: `${sampleId} blob ${'TOKEN='.length + githubToken.length}\\nTOKEN=${githubToken}\\n`,
+  })
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('a.txt:1: looks like a GitHub personal token'))
+})
+
+for (const [name, catFile] of [
+  ['a size larger than the output', `${sampleId} blob 99\\nhello\\n`],
+  ['content without its closing newline', `${sampleId} blob 5\\nhelloX`],
+  ['a size that is not a number', `${sampleId} blob -1\\n`],
+  ['output after the last blob', `${sampleId} blob 5\\nhello\\nextra`],
+  ['a different id than requested', `${'b'.repeat(40)} blob 5\\nhello\\n`],
+  ['a truncated header', `${sampleId} blob`],
+  ['an extra header field', `${sampleId} blob 5 extra\\nhello\\n`],
+]) {
+  test(`staged mode fails on git cat-file output with ${name}`, fakeGit, () => {
+    const result = scanStagedWithFakeGit({ diff: sampleDiff, catFile })
+    assert.equal(result.status, 1)
+    assert.ok(
+      result.stderr.includes(
+        '✖ staged files: could not be read (unexpected output from git cat-file)',
+      ),
+    )
+  })
+}
+
+for (const [name, diff] of [
+  ['a header with short ids', ':100644 100644 abc def M\\0a.txt\\0'],
+  ['a status outside ACMT', `:100644 100644 ${zeroId} ${sampleId} R\\0a.txt\\0`],
+  ['a header without a path', `:100644 100644 ${zeroId} ${sampleId} M\\0`],
+  ['a path without a header', 'a.txt\\0'],
+  ['a missing final NUL', `:100644 100644 ${zeroId} ${sampleId} M\\0a.txt`],
+  ['an empty path', `:100644 100644 ${zeroId} ${sampleId} M\\0\\0`],
+]) {
+  test(`staged mode fails on git diff output with ${name}`, fakeGit, () => {
+    const result = scanStagedWithFakeGit({ diff, catFile: '' })
+    assert.equal(result.status, 1)
+    assert.ok(
+      result.stderr.includes(
+        '✖ staged files: could not be listed (unexpected output from git diff)',
+      ),
+    )
+  })
+}
+
+test('staged mode names the signal when git is stopped by one', fakeGit, () => {
+  const result = scanStagedWithFakeGit({ diffShell: 'kill -KILL $$', catFile: '' })
+  assert.equal(result.status, 1)
+  assert.ok(
+    result.stderr.includes('✖ staged files: could not be listed (git was stopped by SIGKILL)'),
+  )
+})
+
+test('staged mode scans a file whose type changed from symlink to regular file', fakeGit, () => {
+  const repo = makeRepo()
+  symlinkSync('target.txt', join(repo, 'app.txt'))
+  git(repo, 'add', 'app.txt')
+  git(repo, 'commit', '--quiet', '-m', 'add symlink')
+  rmSync(join(repo, 'app.txt'))
+  writeFileSync(join(repo, 'app.txt'), `TOKEN=${githubToken}\n`)
+  git(repo, 'add', 'app.txt')
+  assert.match(git(repo, 'diff', '--cached', '--raw'), / T\tapp\.txt/)
+  const result = scanStaged(repo)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('app.txt:1: looks like a GitHub personal token'))
+})
+
+test('staged mode ignores a replace ref that swaps the staged blob', () => {
+  const repo = makeRepo()
+  writeFileSync(join(repo, 'app.txt'), `TOKEN=${githubToken}\n`)
+  git(repo, 'add', 'app.txt')
+  const stagedId = git(repo, 'rev-parse', ':app.txt').trim()
+  writeFileSync(join(repo, 'clean.txt'), 'TOKEN=placeholder\n')
+  const cleanId = git(repo, 'hash-object', '-w', 'clean.txt').trim()
+  git(repo, 'replace', stagedId, cleanId)
+  assert.equal(git(repo, 'cat-file', '-p', stagedId), 'TOKEN=placeholder\n')
+  const result = scanStaged(repo)
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('app.txt:1: looks like a GitHub personal token'))
+})
+
+test('path mode prints invisible formatting characters in a file name as escapes', () => {
+  const name = 'a\u200bb\u061cc\u2028d\ufeffe.txt'
+  const file = join(directory, name)
+  writeFileSync(file, `TOKEN=${githubToken}\n`)
+  const result = spawnSync(process.execPath, [scanner, file], { encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  assert.ok(
+    result.stderr.includes(
+      `a${backslashU}200bb${backslashU}061cc${backslashU}2028d${backslashU}feffe.txt:1: looks like`,
+    ),
+  )
+})
+
+test('staged mode does not call git cat-file when nothing is staged', fakeGit, () => {
+  const result = scanStagedWithFakeGit({ diff: '', catFile: 'unexpected call' })
   assert.equal(result.status, 0)
   assert.equal(result.stderr, '')
 })
