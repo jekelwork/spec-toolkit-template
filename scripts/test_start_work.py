@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -854,6 +855,228 @@ class StartWorkTest(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("Nothing was changed", err)
         self.assertEqual(before, self.state())
+
+
+    # -- removing the worktrees of merged pull requests ------------------------------------------
+
+    def make_worktree(self, name="old", merged=True, commits=0, dirty=None, folder=None):
+        """A linked worktree on branch `name`. When `merged`, GitHub knows a merged pull request
+        whose head is the branch's tip (after the `commits` extra local commits are added later)."""
+        path = self.base / (folder or f"wt-{name}")
+        git(self.root, "worktree", "add", "-q", "-b", name, str(path), "origin/main")
+        (path / f"{name}.txt").write_text("work\n", encoding="utf-8")
+        git(path, "add", "-A")
+        git(path, "commit", "-q", "-m", f"work on {name}")
+        head = git(path, "rev-parse", "HEAD")
+        if merged:
+            self.fake.merged_prs[name] = [{"number": 41, "headRefOid": head}]
+        for index in range(commits):
+            (path / f"extra{index}.txt").write_text("more\n", encoding="utf-8")
+            git(path, "add", "-A")
+            git(path, "commit", "-q", "-m", "extra")
+        if dirty:
+            (path / dirty).write_text("edit\n", encoding="utf-8")
+        return path, head
+
+    def cleanup(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            start_work.remove_merged_worktrees(self.root, "o/r")
+        return out.getvalue()
+
+    def branches(self):
+        return git(self.root, "branch", "--list", "--format=%(refname:short)").split()
+
+    def test_a_merged_clean_worktree_is_removed_with_its_branch(self):
+        path, _ = self.make_worktree()
+        out = self.cleanup()
+        self.assertFalse(path.exists())
+        self.assertNotIn("old", self.branches())
+        self.assertIn(f"Removed the worktree {path} and its branch old: pull request #41 merged.",
+                      out)
+
+    def test_a_branch_tip_behind_the_merged_head_is_removed(self):
+        path, head = self.make_worktree()
+        # GitHub merged a later commit that the local branch does not have yet.
+        git(path, "commit", "-q", "--allow-empty", "-m", "later")
+        later = git(path, "rev-parse", "HEAD")
+        git(path, "reset", "-q", "--hard", head)
+        self.fake.merged_prs["old"] = [{"number": 41, "headRefOid": later}]
+        self.cleanup()
+        self.assertFalse(path.exists())
+
+    def test_uncommitted_changes_keep_the_worktree_and_say_why(self):
+        path, _ = self.make_worktree(dirty="old.txt")
+        out = self.cleanup()
+        self.assertTrue(path.exists())
+        self.assertIn("old", self.branches())
+        self.assertIn(f"Kept the worktree {path}: pull request #41 merged, but it has "
+                      "uncommitted changes.", out)
+
+    def test_untracked_files_keep_the_worktree(self):
+        path, _ = self.make_worktree(dirty="new.txt")
+        out = self.cleanup()
+        self.assertTrue(path.exists())
+        self.assertIn("uncommitted changes", out)
+
+    def test_ignored_files_do_not_keep_the_worktree(self):
+        path, _ = self.make_worktree()
+        (path / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+        git(path, "add", "-A")
+        git(path, "commit", "-q", "-m", "ignore")
+        self.fake.merged_prs["old"][0]["headRefOid"] = git(path, "rev-parse", "HEAD")
+        (path / "ignored.txt").write_text("x\n", encoding="utf-8")
+        self.cleanup()
+        self.assertFalse(path.exists())
+
+    def test_local_commits_beyond_the_merged_head_keep_the_worktree(self):
+        path, _ = self.make_worktree(commits=1)
+        out = self.cleanup()
+        self.assertTrue(path.exists())
+        self.assertIn("old", self.branches())
+        self.assertIn(f"Kept the worktree {path}: pull request #41 merged, but the branch has "
+                      "commits that are not in the merged pull request.", out)
+
+    def test_a_merged_head_that_is_missing_locally_keeps_the_worktree(self):
+        path, _ = self.make_worktree()
+        self.fake.merged_prs["old"] = [{"number": 41, "headRefOid": "a" * 40}]
+        out = self.cleanup()
+        self.assertTrue(path.exists())
+        self.assertIn(f"Kept the worktree {path}: pull request #41 merged, but", out)
+
+    def test_a_branch_without_a_merged_pull_request_is_untouched_and_silent(self):
+        path, _ = self.make_worktree(merged=False)
+        out = self.cleanup()
+        self.assertEqual("", out)
+        self.assertTrue(path.exists())
+        self.assertIn("old", self.branches())
+
+    def test_the_main_checkout_and_the_current_checkout_are_never_removed(self):
+        self.fake.merged_prs["main"] = [{"number": 1, "headRefOid": git(self.root, "rev-parse", "HEAD")}]
+        self.assertEqual("", self.cleanup())
+        self.assertTrue(self.root.exists())
+        # The command runs in a linked worktree of a merged branch: that one stays too.
+        path, _ = self.make_worktree()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            start_work.remove_merged_worktrees(path, "o/r")
+        self.assertTrue(path.exists())
+        self.assertTrue(self.root.exists())
+
+    def test_a_detached_or_locked_worktree_is_untouched(self):
+        detached, head = self.make_worktree("det")
+        git(detached, "checkout", "-q", "--detach")
+        locked, _ = self.make_worktree("lck")
+        git(self.root, "worktree", "lock", str(locked))
+        out = self.cleanup()
+        self.assertEqual("", out)
+        self.assertTrue(detached.exists() and locked.exists())
+
+    def test_a_gh_failure_is_a_warning_and_the_worktree_stays(self):
+        path, _ = self.make_worktree()
+        self.fake.fail_on = lambda args: args[:2] == ("pr", "list")
+        out = self.cleanup()
+        self.assertTrue(path.exists())
+        self.assertIn("Warning:", out)
+
+    def test_a_git_failure_is_a_warning(self):
+        path, _ = self.make_worktree()
+        with patch.object(start_work, "git_output", side_effect=start_work.Failed("boom")):
+            out = self.cleanup()
+        self.assertTrue(path.exists())
+        self.assertIn("Warning:", out)
+
+    def test_a_branch_that_moved_after_the_check_is_not_deleted(self):
+        path, _ = self.make_worktree()
+        real = start_work.git
+
+        def move_branch(root, *args):
+            result = real(root, *args)
+            if args[:2] == ("worktree", "remove"):
+                git(self.root, "update-ref", "refs/heads/old", git(self.root, "rev-parse", "main"))
+            return result
+
+        with patch.object(start_work, "git", side_effect=move_branch):
+            out = self.cleanup()
+        self.assertIn("old", self.branches())
+        self.assertIn("Warning:", out)
+
+    def test_a_later_merged_pull_request_matches_when_the_first_head_is_missing(self):
+        path, head = self.make_worktree()
+        self.fake.merged_prs["old"] = [{"number": 40, "headRefOid": "a" * 40},
+                                       {"number": 41, "headRefOid": head}]
+        out = self.cleanup()
+        self.assertFalse(path.exists())
+        self.assertIn("pull request #41 merged.", out)
+
+    def test_a_prunable_worktree_is_skipped_without_a_gh_call(self):
+        path, _ = self.make_worktree()
+        shutil.rmtree(path)
+        out = self.cleanup()
+        self.assertEqual("", out)
+        self.assertNotIn(("pr", "list"), [call[:2] for call in self.fake.calls])
+
+    def test_a_worktree_path_with_a_space_is_removed(self):
+        path, _ = self.make_worktree(folder="my work tree")
+        self.cleanup()
+        self.assertFalse(path.exists())
+        self.assertNotIn("old", self.branches())
+
+    def test_a_hint_follows_a_removal_when_no_new_worktree_is_made(self):
+        self.make_worktree()
+        number = self.typed()
+        out, _ = self.assertStarted(number, "--here")
+        self.assertIn("npx --no-install lefthook install", out)
+
+    def test_no_hint_when_a_new_worktree_gets_its_own_install(self):
+        self.make_worktree()
+        number = self.typed()
+        out, _ = self.assertStarted(number)
+        self.assertNotIn("lefthook install", out)
+
+    def test_a_failed_removal_is_a_warning_and_keeps_the_branch(self):
+        path, _ = self.make_worktree()
+        real = start_work.git
+
+        def fail_remove(root, *args):
+            if args[:2] == ("worktree", "remove"):
+                return subprocess.CompletedProcess(args, 1, "", "cannot remove")
+            return real(root, *args)
+
+        with patch.object(start_work, "git", side_effect=fail_remove):
+            out = self.cleanup()
+        self.assertIn("old", self.branches())
+        self.assertIn("Warning:", out)
+
+    # -- through the command ----------------------------------------------------------------------
+
+    def test_a_start_from_main_removes_finished_worktrees_before_gh_issue_develop(self):
+        path, _ = self.make_worktree()
+        number = self.typed()
+        order = []
+        self.fake.before_call = lambda args: order.append((args[:2], path.exists()))
+        out, _ = self.assertStarted(number)
+        self.assertFalse(path.exists())
+        self.assertIn("Removed the worktree", out)
+        develop = order.index((("issue", "develop"), False))
+        self.assertLess(order.index((("pr", "list"), True)), develop)
+
+    def test_a_gh_failure_in_the_cleanup_does_not_stop_the_start(self):
+        path, _ = self.make_worktree()
+        number = self.typed()
+        self.fake.fail_on = lambda args: args[:2] == ("pr", "list")
+        out, _ = self.assertStarted(number)
+        self.assertIn("Warning:", out)
+        self.assertTrue(path.exists())
+        self.assertTrue(self.worktree(number).exists())
+
+    def test_here_from_another_branch_does_not_clean_up(self):
+        path, _ = self.make_worktree()
+        number = self.typed()
+        git(self.root, "checkout", "-q", "-b", "other")
+        self.assertStarted(number, "--here")
+        self.assertTrue(path.exists())
+        self.assertNotIn(("pr", "list"), [call[:2] for call in self.fake.calls])
 
 
 def review(verdict, association):

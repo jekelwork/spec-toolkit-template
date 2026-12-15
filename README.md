@@ -8,6 +8,47 @@ install Spec Kit yourself: the template already includes it.
 Setting it up is a conversation: **you tell your coding agent to bootstrap the project, and it
 walks you through the rest.**
 
+## Why use it
+
+AI-written code is only useful if you can trust it, and reviewing every line yourself does not scale.
+The toolkit does not make the output correct. It puts checks in the way, so problems show up earlier
+and a human reviewer knows where to look.
+
+- **Review the idea before the code.** A spec and a plan are written, reviewed and merged before any
+  task exists, and agents implement only after you approve. Analyze checks that spec, plan and tasks
+  agree. Converge, which you run before the last pull request, checks the finished code against them.
+- **Tests come first.** The implementing agent works red, green, refactor, and CI fails a pull request
+  whose tasks list a story's code before its first test (when your constitution or spec requires
+  tests).
+- **A second AI reviews each change.** Agents are told to run a separate reviewer before each pull
+  request, on a stronger model than the implementing agent by default. It rates each finding by
+  severity, and every finding goes to you. A security auditor covers sensitive changes.
+- **Reviewers know where to slow down.** Each pull request says whether its door is one-way or
+  two-way, and gets a [blast radius comment](docs/ci-and-conventions.md#pr-blast-radius-report) rating
+  it low, normal or high, with other open work that touches the same files. It is advice and never
+  blocks a merge. Skim the low-rated, two-way changes and read the risky ones slowly.
+- **Collisions show up before you start.** Plans and typed issues list overlapping work and, once you
+  list them in `project-context.toml`, which of your can't-undo failures are in reach.
+- **Rules are checked, not just written down.** CI, Git hooks and rulesets enforce what they can, and
+  a [rule map](docs/rule-map.md) shows what enforces each rule and which ones rely on judgment.
+- **Safety nets you did not have to build.** A protected `main`, required checks, the number of
+  approvals you choose, and a secret scan in a pre-commit hook and in CI.
+- **Agents pick up where they left off.** Progress lives in GitHub, not in a chat, and agents ask
+  before every commit and push. Copilot, Codex and Claude Code share one copy of the rules.
+
+An example of the pull request comment, shortened and with made-up names:
+
+> **Blast radius: high**
+>
+> High: it changes `migrations/0042_drop_old_orders.sql`, in reach of data-loss.
+>
+> - Irreversible failures:
+>   - data-loss — a migration deletes production records without a backup: every affected record is lost
+> - Review profile: critical-review
+> - Overlaps: PR #57 changes nearby lines in `src/orders/repository.ts` (88-94): do one after the other
+
+## Before you start
+
 You need `gh` 2.40+ (logged in, with the `project` scope: `gh auth refresh -s project`), Python 3.11+,
 Node as pinned in `.nvmrc`, and admin rights on the repository. The agent checks your `gh` login and scope
 first; see [prerequisites](docs/bootstrap.md#prerequisites) for details.

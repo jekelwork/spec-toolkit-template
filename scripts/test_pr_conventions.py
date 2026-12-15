@@ -681,6 +681,47 @@ class MergeDangerDoorTest(unittest.TestCase):
     def test_a_door_line_after_a_closed_comment_counts(self):
         self.assertEqual("one-way", self.check("<!-- hint -->\n**Door:** one-way — why\n"))
 
+    def test_a_comment_opener_in_inline_code_still_hides_the_door_line_and_the_error_says_so(self):
+        body = "Mentions the `<!--` opener.\n\n**Door:** two-way — docs only\n"
+        with self.assertRaises(pr_conventions.ConventionError) as raised:
+            self.check(body)
+        self.assertIn(pr_conventions.COMMENT_OPENER_HINT, str(raised.exception))
+        self.assertIn("even inside backticks", str(raised.exception))
+
+    def test_a_missing_door_line_without_a_backticked_opener_gets_no_hint(self):
+        for body in ("Closes #12\n\n## Summary\n\nA change.\n",
+                     "A bare <!-- opener closed by --> here.\n",
+                     "A `code span` and `<!-` and `-` apart.\n"):
+            with self.subTest(body=body):
+                with self.assertRaises(pr_conventions.ConventionError) as raised:
+                    self.check(body)
+                self.assertNotIn("backticks", str(raised.exception))
+                self.assertTrue(str(raised.exception).endswith(
+                    "see docs/review-and-approvals.md#merge-danger."))
+
+    def test_the_hint_never_echoes_the_body(self):
+        with self.assertRaises(pr_conventions.ConventionError) as raised:
+            self.check("secret-marker `a <!-- secret-marker b`\n")
+        self.assertNotIn("secret-marker", str(raised.exception))
+
+    def test_a_comment_opener_still_hides_the_door_line_in_every_shape(self):
+        for body in ("<!-- open\nDoor: two-way\n",
+                     "text\n<!-- open\n\n```\n```\nDoor: two-way\n",
+                     "```\n<!--\n```\n\nDoor: one-way\n",
+                     "<b>Note</b> example:\n```\nDoor: two-way\n```\n",
+                     "<b\n```\nDoor: two-way\n```\n",
+                     "\\`<!-- x `\nDoor: two-way\n-->\n",
+                     "x `y\nz` <!-- `\nDoor: two-way\n-->\n",
+                     "<a title=\"`\"><!-- x `\nDoor: two-way\n-->\n",
+                     "<https://example.com/`><!-- x `\nDoor: two-way\n-->\n",
+                     "see <https://example.com/`><!-- x `\nDoor: two-way\n-->\n",
+                     "see <a title=\"`\"><!-- x `\nDoor: two-way\n-->\n",
+                     "a <span title='\n`'>x <!-- `\nDoor: two-way\n-->\n",
+                     "<pre>\n\n`<!--`\nDoor: two-way\n-->\n</pre>\n"):
+            with self.subTest(body=body):
+                with self.assertRaises(pr_conventions.ConventionError):
+                    self.check(body)
+
     def test_the_bootstrap_pull_request_is_exempt(self):
         for branch in ("3-chore-bootstrap", "3-chore-bootstrap-project"):
             self.assertIsNone(pr_conventions.check_merge_danger_door(
@@ -787,6 +828,22 @@ class RuleChangeLineTest(unittest.TestCase):
 
     def test_an_empty_or_missing_rule_map_has_no_where_files(self):
         self.assertEqual([], list(pr_conventions.rule_map_where_paths("")))
+
+    def test_a_comment_opener_in_inline_code_still_hides_the_rule_change_line_and_the_error_says_so(
+            self):
+        body = "Mentions the `<!--` opener.\n\n**Rule change:** none\n"
+        with self.assertRaises(pr_conventions.ConventionError) as raised:
+            self.check(body)
+        self.assertIn(pr_conventions.COMMENT_OPENER_HINT, str(raised.exception))
+
+    def test_a_missing_rule_change_line_without_a_backticked_opener_gets_no_hint(self):
+        for body in ("No line.\n", "A bare <!-- opener closed by --> here.\n"):
+            with self.subTest(body=body):
+                with self.assertRaises(pr_conventions.ConventionError) as raised:
+                    self.check(body)
+                self.assertNotIn("backticks", str(raised.exception))
+                self.assertTrue(str(raised.exception).endswith(
+                    "see docs/review-and-approvals.md#merge-danger."))
 
     def test_accepts_the_three_forms(self):
         for line in ("**Rule change:** none",

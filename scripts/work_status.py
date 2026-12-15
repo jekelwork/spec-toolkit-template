@@ -12,7 +12,6 @@ repositories; 2 when Git or GitHub cannot be read.
 
 import json
 from pathlib import Path
-import re
 import sys
 from urllib.parse import quote
 
@@ -22,8 +21,8 @@ import open_decisions
 import pr_conventions
 import roadmap_issues
 import start_work
+from task_line import read_task_line
 
-UNCHECKED_TASK = re.compile(r"- \[ \] T\d+\b.*")
 FAILED = {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"}
 
 
@@ -115,8 +114,9 @@ def read_tasks(root, body):
     if not path or not path.is_file():
         return None
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    return {"feature": feature, "unchecked": [line.rstrip() for line in lines
-                                              if UNCHECKED_TASK.fullmatch(line.rstrip())]}
+    unchecked = [line.rstrip() for line in lines
+                 if (task := read_task_line(line)) and not task.done]
+    return {"feature": feature, "unchecked": unchecked}
 
 
 def collect(root):

@@ -18,7 +18,8 @@ The skill is prose that agents follow, so the rules must not be dropped or rewor
 - the repository-wide rule that findings that bear on security stay out of issues and pull requests
   until their fix is merged on `main` and go to the user, in `AGENTS.md`, the `start-work` skill, the `open-pull-request` skill, `docs/review-and-approvals.md`,
   the pull-request mode of `agent-definitions/code-reviewer.md`, the `code-review-and-quality` skill
-  and `agent-definitions/security-auditor.md`.
+  and `agent-definitions/security-auditor.md`;
+- both reviewer agent definitions name the review lines `start_work.py` reads, built from `start_work.APPROVAL`.
 
 Each phrase is guarded: `test_every_phrase_is_guarded` removes it and expects the check to fail.
 """
@@ -309,6 +310,13 @@ class BlastRadiusRulesTest(unittest.TestCase):
     def test_the_review_lines_are_the_ones_start_work_reads(self):
         for line in (APPROVE_LINE, REQUEST_CHANGES_LINE):
             self.assertTrue(start_work.REVIEW_LINE.fullmatch(line), line)
+
+    def test_the_reviewer_agents_name_the_review_lines(self):
+        for path in ("agent-definitions/code-reviewer.md", "agent-definitions/security-auditor.md"):
+            text = squash((ROOT / path).read_text(encoding="utf-8"))
+            for line in (APPROVE_LINE, REQUEST_CHANGES_LINE):
+                with self.subTest(path=path, line=line):
+                    self.assertIn(f"`{line}`", text)
 
     def test_the_rules_are_in_the_start_work_skill(self):
         self.assertEqual([], check_rules(self.text))

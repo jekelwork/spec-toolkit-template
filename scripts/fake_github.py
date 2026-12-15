@@ -90,6 +90,9 @@ class FakeGitHub:
         # When set, called as (issue number, base, branch name) by `gh issue develop`, so a test
         # can create the branch in its own Git remote.
         self.on_develop = None
+        # Merged pull requests by head branch, as `gh pr list --state merged` returns them:
+        # branch name -> [{"number": ..., "headRefOid": ...}].
+        self.merged_prs = {}
         # Role by login for `collaborators/<login>/permission` (admin, maintain, write, triage or
         # read; a login not listed is not a collaborator and answers read, like a public
         # repository does), and the host of the repository URL `gh repo view --json url` answers.
@@ -357,6 +360,12 @@ class FakeGitHub:
             if self.on_develop:
                 self.on_develop(number, self._option(args, "--base"), name)
             return self._result(stdout=f"github.com/{OWNER}/{REPO}/tree/{name}\n")
+        if args[:2] == ["pr", "list"]:
+            if (self._option(args, "--state") != "merged"
+                    or self._option(args, "--json") != "number,headRefOid"):
+                raise AssertionError(f"Unexpected gh pr list call: {args}")
+            head = self._option(args, "--head")
+            return self._result(stdout=json.dumps(self.merged_prs.get(head, [])))
         if args[:2] == ["issue", "reopen"]:
             issue = self.issues[int(args[2])]
             issue["state"] = "open"

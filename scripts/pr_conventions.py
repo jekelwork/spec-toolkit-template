@@ -302,6 +302,19 @@ def visible_pr_body_lines(body: str) -> list[str]:
     return lines
 
 
+BACKTICKED_COMMENT_OPENER = re.compile(r"`[^`\n]*<!--[^`\n]*`")
+COMMENT_OPENER_HINT = (
+    " A '<!--' hides the text after it, up to the next '-->' or the end of the body, from this "
+    "check, even inside backticks: write it another way, for example '<!-' and '-' in separate "
+    "code spans, or the words 'an HTML comment opener'."
+)
+
+
+def comment_opener_hint(body: str) -> str:
+    """Returns the hint for a body with a `<!--` in backticks on one line, else an empty string."""
+    return COMMENT_OPENER_HINT if BACKTICKED_COMMENT_OPENER.search(body) else ""
+
+
 CONSTITUTION_FILE = ".specify/memory/constitution.md"
 
 
@@ -332,7 +345,7 @@ def check_merge_danger_door(
         "Merge danger check failed: the pull request body has no 'Door: one-way' or "
         "'Door: two-way' line. Fill the Merge danger section of "
         ".github/pull_request_template.md (outside comments and code blocks); see "
-        "docs/review-and-approvals.md#merge-danger."
+        "docs/review-and-approvals.md#merge-danger." + comment_opener_hint(body)
     )
 
 
@@ -441,7 +454,7 @@ def check_rule_change(
         "body has no filled 'Rule change:' line ('none', 'check - <enforcer>' or "
         "'prose - <why no check can enforce it>'). Fill the Merge danger section of "
         ".github/pull_request_template.md (outside comments and code blocks); see "
-        "docs/review-and-approvals.md#merge-danger."
+        "docs/review-and-approvals.md#merge-danger." + comment_opener_hint(body)
     )
 
 

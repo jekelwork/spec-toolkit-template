@@ -62,6 +62,7 @@ REQUIRED_CHECKS = (
     "Repository tools",
     "Roadmap prerequisites",
     "YAML and JSON format",
+    "Secret scan",
 )
 APP_SECRETS = ("PROJECT_STATUS_APP_ID", "PROJECT_BOARD_APP_PRIVATE_KEY")
 TOKEN_SECRET = "PROJECT_BOARD_TOKEN"

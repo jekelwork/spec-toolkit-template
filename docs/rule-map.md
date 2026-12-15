@@ -57,7 +57,7 @@ changes a rule fills the `Rule change` line of its template (see
 | A Phase pull request with unfinished prerequisites needs a person to add the `prerequisites-acknowledged` label. | .agents/skills/open-pull-request/SKILL.md | partly | CI: Roadmap prerequisites | The job rejects the label when a bot, an app or an unknown actor applied it; an agent acting through a person's token is judgment |
 | Approvals come from the branch ruleset. | .agents/skills/open-pull-request/SKILL.md | check | ruleset: pull_request | The count is `[review] required_approvals`; the constitution wins |
 | Clarify is recorded in `spec.md` | docs/spec-workflow.md | partly | CI: Spec and plan merge before tasks; scripts/check_spec_pr_phases.py clarify-recorded; scripts/clarify_record.py | A new `plan.md` needs a `## Clarifications` section in its `spec.md`; the hook writes it when clarify asked nothing, or the spike line; whether clarify really ran is judgment |
-| A plan has a well formed `## Blast radius` section | docs/spec-workflow.md | check | CI: Spec and plan merge before tasks; scripts/check_spec_pr_phases.py blast-radius-section | The section is written by `blast_radius.py plan-section`; CI fails an added or changed plan without a well formed one |
+| A plan has a well formed `## Blast radius` section | docs/spec-workflow.md | check | CI: Spec and plan merge before tasks; scripts/check_spec_pr_phases.py blast-radius-section | The section is written by `blast_radius.py plan-section`; CI fails a new plan (added, renamed or copied), or a changed one whose base version has the section, without a well formed one |
 | A test task comes before its implementation task | docs/spec-workflow.md | partly | CI: Spec and plan merge before tasks; scripts/check_tasks_order.py | See the AGENTS.md row; tasks the script cannot classify only warn |
 | keeps the mandatory hooks mandatory | docs/spec-workflow.md | check | scripts/agent_setup.py check; scripts/spec_kit_hooks.py | Every hook the toolkit ships as mandatory must be present, enabled, `optional: false` and without a `condition` (the skills skip a hook that has one); adopters may add hooks |
 | fails when a `taskstoissues` skill or extension is installed | docs/spec-workflow.md | check | scripts/agent_setup.py check; scripts/spec_kit_hooks.py | Applies to a skill under `.agents/skills/` and an extension under `.specify/extensions/` |
@@ -104,7 +104,7 @@ Rules that no longer have a bullet in `AGENTS.md`, and where each went.
   (lefthook `pre-commit/agent-setup` and the "Repository tools" job), the approval count (the ruleset
   rule `pull_request`), the Phase issue board status (`scripts/sync-project-status.py`), running the
   formatter (lefthook `pre-commit/prettier` and "YAML and JSON format"), and secrets in commits
-  (lefthook `pre-commit/secrets`).
+  (lefthook `pre-commit/secrets` and the "Secret scan" job).
 - **Already in the docs or skills, text removed:** the main session owns the three roadmap hooks, runs
   them once per feature or phase and hands `tdd-implementer` the guard result
   (`docs/roadmap-format.md`, `agent-definitions/tdd-implementer.md`); `roadmap-write` is the only

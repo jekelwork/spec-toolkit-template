@@ -1205,6 +1205,18 @@ class RulesetTest(GitHubTestCase):
         _, out, _ = self.github(run, "--apply")
         self.assertIn("Ruleset: add required check YAML and JSON format", out)
 
+    def test_the_secret_scan_check_is_required_and_added_to_an_existing_ruleset(self):
+        self.assertIn("Secret scan", bootstrap_github.REQUIRED_CHECKS)
+        run = FakeGitHub()
+        self.existing(run)
+        checks = self.rule(run, "required_status_checks")["parameters"]
+        checks["required_status_checks"] = [
+            c for c in checks["required_status_checks"] if c["context"] != "Secret scan"]
+        _, out, _ = self.github(run, "--apply")
+        self.assertIn("Ruleset: add required check Secret scan", out)
+        code, _, _ = self.github(run, "--check")
+        self.assertEqual(code, 0)
+
     def strict_setting(self, run):
         return self.rule(run, "required_status_checks")["parameters"]
 

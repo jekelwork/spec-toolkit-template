@@ -49,3 +49,50 @@ jobs:
       - name: Check that tracked YAML and JSON are formatted
         # Prettier skips the files in .prettierignore, so the Spec Kit JSON it lists passes.
         run: git ls-files -z '*.yml' '*.yaml' '*.json' | xargs -0 -r npx --no-install prettier --check
+
+  secret-scan:
+    # The job name is a required check set by scripts/bootstrap_github.py; keep it stable.
+    name: Secret scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Scan what the pull request adds or changes
+        # The scanner is copied from the base branch, so a scanner change in the same pull request
+        # does not change the run. It runs from $RUNNER_TEMP, so it must import only Node builtins.
+        # Each scan moves HEAD to the base of a change and keeps that change's content in the index,
+        # then scans the index against HEAD. First the net change of the pull request, then each
+        # non-merge commit against its parent, so a token added and later removed still fails.
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          scanner="$RUNNER_TEMP/check-secrets.mjs"
+          git show "origin/$BASE_REF:scripts/check-secrets.mjs" > "$scanner"
+          head_commit=$(git rev-parse HEAD)
+          git reset -q --soft "$(git merge-base "origin/$BASE_REF" "$head_commit")"
+          if ! node "$scanner" --staged; then
+            echo "Secret scan found a token in this pull request. Remove the value from the branch history (rewrite the branch and force-push), then rotate the credential." >&2
+            exit 1
+          fi
+          commits=$(git rev-list --reverse --no-merges "origin/$BASE_REF..$head_commit")
+          for commit in $commits; do
+            if ! parent=$(git rev-parse --verify -q "$commit^"); then
+              echo "Secret scan cannot check commit $commit: it has no parent. Remove it from the branch history (rewrite the branch and force-push)." >&2
+              exit 1
+            fi
+            git read-tree "$commit"
+            git reset -q --soft "$parent"
+            if ! node "$scanner" --staged; then
+              echo "Secret scan found a token in commit $commit. Remove the value from the branch history (rewrite the branch and force-push), then rotate the credential." >&2
+              exit 1
+            fi
+          done

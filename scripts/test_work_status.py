@@ -25,7 +25,8 @@ TASKS = """# Tasks
 - [x] T001 done thing
 - [ ] T002 first open
   continuation line
-- [ ] T003 second open
+* [ ] T003 second open
+- [ ] T01 not a task
 """
 BRANCH = "7-phase-1-kickoff"
 
@@ -95,7 +96,7 @@ class WorkStatusTest(unittest.TestCase):
         self.assertEqual(["- Item: open"], data["open_decisions"])
         self.assertEqual(["?? new.txt"], data["git_status"])
         self.assertEqual("specs/900-thing", data["tasks"]["feature"])
-        self.assertEqual(["- [ ] T002 first open", "- [ ] T003 second open"],
+        self.assertEqual(["- [ ] T002 first open", "* [ ] T003 second open"],
                          data["tasks"]["unchecked"])
 
     def test_checks_states(self):

@@ -179,7 +179,8 @@ use a fake and never reach GitHub. What it manages:
   `required_approvals` approvals (approval of the last push when that is 1 or more, and dismissal of
   stale approvals on push when it is 2 or more), and the
   required checks `Spec and plan merge before tasks`, `Validate branch and link issue`,
-  `Repository tools` and `Roadmap prerequisites` from GitHub Actions. When it exists, only these
+  `Repository tools`, `Roadmap prerequisites`, `YAML and JSON format` and `Secret scan` from
+  GitHub Actions. When it exists, only these
   values change; every other rule and setting (Copilot code review, bypass actors) is kept. With
   `required_approvals = 0` the pull request rule stays, so a solo project still uses pull requests
   but needs no approval; GitHub's "Require an additional approval for unattributed Copilot pull
@@ -463,6 +464,15 @@ python3 -m unittest scripts.test_start_work
   other way past a blocker. Pass it only after the person agreed (the `start-work` skill); the
   command prints the exact option when it stops.
 
+After it fast-forwards `main` (so only when the current branch is `main`), it removes each linked
+worktree whose pull request merged, and its local branch: only when the branch tip is the merged
+head or an ancestor of it (no local commit is lost) and `git status --porcelain` is empty. Ignored
+files in the worktree (such as `.env` or `node_modules`) are deleted with it. The main checkout, the
+current one, and detached, locked or prunable worktrees are never touched. It prints one line per
+removal and per worktree it kept (with the reason); a failure there is a warning only. With
+`--here` it then reminds you to run `npx --no-install lefthook install`, because the Git hooks may
+point at a removed checkout.
+
 Branch names: `<issue>-phase-<N>-<slug>` for a Phase, `<issue>-<type>-<slug>` for a typed issue,
 `<issue>-spec-<ID>-<slug>` for a planning issue; the slug is the lowercase title with other
 characters turned into hyphens. The name is checked with `pr_conventions.py`.
@@ -564,7 +574,8 @@ date at merge time.
 Read-only: shows where the work on the current branch stands, to resume after a context reset. It
 prints the branch and its issue, the open pull request and its checks, the items of the issue's
 "Open decisions" comment, `git status --short`, and for a Phase branch the unchecked tasks of the
-feature's `tasks.md`. A missing part prints `none`. The Open decisions items come only from the `gh` user's
+feature's `tasks.md` (read with [task_line.py](#task_linepy)).
+A missing part prints `none`. The Open decisions items come only from the `gh` user's
 own marked comment and are printed as quoted data.
 
 ```bash
@@ -623,7 +634,21 @@ python3 -m unittest scripts.test_check_tasks_order
 ```
 
 Exit `1` prints both task IDs when a Phase's first certain implementation task comes before its
-first certain test task, or when a file cannot be read.
+first certain test task; it also fails on a line that starts like a task but is not read as one
+(see [task_line.py](#task_linepy)), and when a file cannot be read.
+
+## task_line.py
+
+The one definition of a task line in `tasks.md` (standard library only): a `-` or `*` bullet at
+column 0, a checkbox (`[ ]`, `[x]` or `[X]`) and an ID of `T` and 3 or more digits, as Spec Kit
+writes them, followed by whitespace or the end of the line. `read_task_line` returns the ID,
+whether the task is done and its text, or `None`. `check_tasks_order.py`, `work_status.py` and
+`sync-task-issues.py` all use it, so they agree on what a task is. `is_malformed_task_line` finds a
+line that starts like a task but is not one (`T01`, `T001:`); `check_tasks_order.py` fails on it.
+
+```bash
+python3 -m unittest scripts.test_task_line
+```
 
 ## spec_kit_hooks.py
 
@@ -884,10 +909,19 @@ Agent-level acceptance scenarios:
 
 ## check-secrets.mjs
 
-Scans files passed as arguments for credential-shaped values. The pre-commit hook
-passes staged files, including `.env.example` files. It reads every file it is
-given, including UTF-16 text and files with NUL bytes, and reports a file it
-cannot read or scan (the run fails and goes on to the next file). OpenAI-style detection covers
+Scans files for credential-shaped values. `node scripts/check-secrets.mjs --staged`
+(what the pre-commit hook runs) lists the staged entries with `git diff --cached`
+and scans each one's content as the Git index holds it, not the copy on disk,
+including `.env.example` files. It names each file by its staged path. A staged
+symlink is scanned as Git stores it (its link path), and a submodule is skipped.
+Any Git error, or output from Git it does not expect, fails the run.
+`node scripts/check-secrets.mjs <paths>` scans the files at those paths on disk.
+No arguments, `--staged` with other arguments, and any other argument that starts
+with `-` print a usage line and exit 2. File names and Git messages are printed
+with control and bidirectional characters as `\uXXXX` escapes. Both modes read
+every file, including UTF-16 text and files with NUL bytes, and report a file
+they cannot read or scan (the run fails and goes on to the next file).
+OpenAI-style detection covers
 legacy, project (`sk-proj-`), and service-account (`sk-svcacct-`) keys, including
 underscores and hyphens in key material. Detects GitHub tokens with the
 prefixes `ghp_`, `gho_`, `ghs_`, `ghu_`, `ghr_` and `github_pat_`. Use
@@ -1066,7 +1100,7 @@ python3 -m unittest scripts/test_sync_task_issues.py scripts/test_sync_roadmap_i
 
 ## check_spec_pr_phases.py
 
-Enforces that a feature's spec and plan merge before its tasks. `plan-merged --feature specs/<feature>` is run by the `before_tasks` hook (`plan-merged.check`); `pr-files` is run by the [Spec PR phases workflow](../.github/workflows/spec-pr-phases.yml) and fails a PR that adds a new `tasks.md` together with `spec.md` or `plan.md`, or whose feature lacks `spec.md` or `plan.md` on the base branch (`--base-ref`), unless it has the `combined-spec-pr-approved` label. Two more CI checks read the same `<status>\t<path>` lines on stdin: `clarify-recorded` fails a PR that adds a `plan.md` whose `spec.md` has no `## Clarifications` section (see [clarify_record.py](#clarify_recordpy)), and `blast-radius-section [--base-ref REF]` fails when an added `plan.md`, or a modified one whose base version has the section, lacks a well formed `## Blast radius` section (see [plan-section](#plan-section)). Tests: `python3 -m unittest scripts/test_check_spec_pr_phases.py`.
+Enforces that a feature's spec and plan merge before its tasks. `plan-merged --feature specs/<feature>` is run by the `before_tasks` hook (`plan-merged.check`); `pr-files` is run by the [Spec PR phases workflow](../.github/workflows/spec-pr-phases.yml) and fails a PR that adds a new `tasks.md` together with `spec.md` or `plan.md`, or whose feature lacks `spec.md` or `plan.md` on the base branch (`--base-ref`), unless it has the `combined-spec-pr-approved` label. Two more CI checks read the same `<status>\t<path>` lines on stdin: `clarify-recorded` fails a PR that adds a `plan.md` whose `spec.md` has no `## Clarifications` section (see [clarify_record.py](#clarify_recordpy)), and `blast-radius-section [--base-ref REF]` fails when an added `plan.md`, or a modified one whose base version has the section, lacks a well formed `## Blast radius` section (see [plan-section](#plan-section)). In `pr-files`, `clarify-recorded` and `blast-radius-section`, a renamed or copied file counts as added. Tests: `python3 -m unittest scripts/test_check_spec_pr_phases.py`.
 
 ## pr_conventions.py
 
@@ -1078,7 +1112,10 @@ numbered spec directory when a feature branch resembles an issue branch, and
 `validate-spec-branch` to require changed files under that directory. `check-merge-danger` fails
 when the PR body has no `Door: one-way` or `Door: two-way` line outside comments and code blocks
 (the bootstrap branch is exempt; see
-[Merge danger](../docs/review-and-approvals.md#merge-danger)). It is run by the
+[Merge danger](../docs/review-and-approvals.md#merge-danger)). A `<!--` hides the text after it,
+up to the next `-->` or the end of the body, even inside inline code or a code block; for inline
+code the error says how to write it instead.
+It is run by the
 [PR conventions workflow](../.github/workflows/pr-conventions.yml) and, through
 `check-push`, by the `branch-name` pre-push hook in
 [lefthook.yml](../lefthook.yml). `check-push` reads Git's pre-push lines from

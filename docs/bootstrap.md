@@ -308,6 +308,14 @@ file, except those in `.prettierignore` (the JSON that Spec Kit writes). Add you
 Once the job is on `main`, an admin runs `python3 scripts/bootstrap.py github --apply`; until then
 the "Default branch ruleset" check reports drift.
 
+**Secret scan** (a job in the Toolkit workflow) runs `scripts/check-secrets.mjs`, the scanner of the
+pre-commit hook, in CI on every file a pull request adds or changes: first the net change, then each
+non-merge commit, so a token added in one commit and removed in a later one still fails. It uses the
+scanner from the base branch. The check is in the ruleset's required checks: once the job is on
+`main`, an admin runs `python3 scripts/bootstrap.py github --apply`; until then the "Default branch
+ruleset" check reports drift. To undo it, an admin removes the check in Settings → Rules first, then
+the revert or fix merges, then `--apply` adds it back; `--apply` never removes a check.
+
 Details are in [scripts/README.md](../scripts/README.md#bootstrappy). It only reports secrets and
 variables (a missing board credential is a warning, not drift). Run `github --apply` **before**
 opening the bootstrap pull request: the ruleset then applies to that pull request, so with 1 or more
@@ -659,8 +667,8 @@ credential is configured.
   `<issue>-chore-bootstrap` (`gh issue develop <issue> --base main --name <issue>-chore-bootstrap --checkout`);
   the **Validate branch and link issue** check rejects other names.
 - **Required checks** (from the ruleset): `Validate branch and link issue`,
-  `Spec and plan merge before tasks`, `Repository tools`, `Roadmap prerequisites` and
-  `YAML and JSON format`.
+  `Spec and plan merge before tasks`, `Repository tools`, `Roadmap prerequisites`,
+  `YAML and JSON format` and `Secret scan`.
 - **Approvals:** the number in `[review] required_approvals`; with 0 you merge it yourself.
 - **Review before it opens:** like every pull request, the bootstrap pull request gets the
   `code-review-and-quality` review on its exact final diff before it is opened (see the `open-pull-request` skill),
@@ -758,7 +766,7 @@ own pull request; `tasks.md` is generated afterwards on the Phase 1 implementati
 No application pipeline ships with the template. Add your own workflow file under
 `.github/workflows/` (separate from `toolkit.yml`) with its own job names. To make a job block
 merging, add its name to the ruleset's required checks (Settings → Rules → Rulesets; a check is
-searchable there after it has run once on a pull request). `bootstrap.py github` adds its four
+searchable there after it has run once on a pull request). `bootstrap.py github` adds its six
 required checks and keeps any others you add.
 
 ## The Node version
@@ -1498,6 +1506,7 @@ the reason in `title` and the fix in `action`, and `result` is `incomplete`.
 | `Missing project context` in a workflow                      | Commit `project-context.toml` (`python3 scripts/bootstrap.py init`).                               |
 | **Repository tools** fails at setup-node                     | `.nvmrc` is missing.                                                                               |
 | A pull request waits for a required check that never runs    | The job name or workflow changed; update the ruleset's required checks.                            |
+| **Secret scan** fails on a commit that is no longer in the diff | An earlier commit of the branch holds the value. Remove it from the branch history (rewrite the branch and force-push), then rotate the credential. |
 | Branch name rejected                                         | Use `<issue>-chore-<title>` (or `<issue>-phase-<n>-<title>`) from `gh issue develop`.              |
 | "Board sync skipped" notice                                  | No board credential or no `project-context.toml` yet; see [Board credentials](#board-credentials). |
 | Sub-agents not found or out of date                          | `python3 scripts/agent_setup.py sync`, then restart the agent session. |
